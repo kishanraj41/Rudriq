@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="100" viewBox="0 0 360 100" role="img" aria-labelledby="title">
+  <title id="title">RudriQ</title>
+  <g transform="translate(48 48)" fill="none" stroke="#e6edf7" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M25 14A16 16 0 0 0 28 4V-12A16 16 0 0 0 12-28H-12A16 16 0 0 0-28-12V12A16 16 0 0 0-12 28H4A16 16 0 0 0 14 25M8 8L31 31"/>
+    <circle cx="32" cy="32" r="8" fill="#8ee5ba" stroke="none"/>
+  </g>
+  <text x="104" y="70" fill="#e6edf7" font-family="Segoe UI, system-ui, sans-serif" font-size="65" font-weight="700" letter-spacing="-2">RudriQ</text>
+</svg>

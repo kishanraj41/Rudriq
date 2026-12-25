@@ -1,13 +1,21 @@
-# RudriQ
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/rudriq-logo-dark.svg">
+    <img alt="RudriQ" src="docs/images/rudriq-logo-light.svg" width="360" height="100">
+  </picture>
+</h1>
 
-[![CI](https://github.com/kishanraj41/Rudriq/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kishanraj41/Rudriq/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v0.2.0a1-orange)](https://github.com/kishanraj41/Rudriq/releases/tag/v0.2.0a1)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)](https://www.python.org/)
-[![MIT license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+<p align="center"><strong>Trace which sources reached your prompt.</strong><br>
+Compare runs and catch retrieval regressions in CI.</p>
 
-**See which sources reached your LLM prompt, what changed between runs, and whether a retrieval regression should fail CI.**
+<p align="center">
+  <a href="https://github.com/kishanraj41/Rudriq/actions/workflows/ci.yml"><img src="https://github.com/kishanraj41/Rudriq/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/kishanraj41/Rudriq/releases/tag/v0.2.0a1"><img src="https://img.shields.io/badge/release-v0.2.0a1-orange" alt="Release: v0.2.0a1"></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"></a>
+</p>
 
-RudriQ is a local Python CLI and library for debugging retrieval-augmented generation (RAG). Record source IDs and lineage in portable `.rq` files, compare a broken run against a baseline, and assert which sources may reach your prompt.
+RudriQ is a local Python CLI and library for debugging retrieval-augmented generation (RAG). Record source IDs and lineage in portable `.rq` files, compare a broken run with a baseline, and check which sources are allowed to reach your prompt.
 
 ![RudriQ compares two offline retrieval runs and fails a check when a bus schedule reaches the prompt](docs/images/retrieval-demo.gif)
 
