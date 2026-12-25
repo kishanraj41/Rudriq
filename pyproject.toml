@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rudriq"
-version = "0.1.1.dev5"
+dynamic = ["version"]
 description = "Connect LLM behavior to its upstream data lineage. Operation-level root-cause analysis across data pipelines and LLM calls."
 readme = "README.md"
 license = {text = "MIT"}
@@ -23,7 +23,7 @@ keywords = [
     "root-cause-analysis",
 ]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
@@ -108,6 +108,9 @@ Issues = "https://github.com/kishanraj41/rudriq/issues"
 [tool.setuptools.packages.find]
 include = ["rudriq*"]
 exclude = ["tests*"]
+
+[tool.setuptools.dynamic]
+version = {attr = "rudriq.__version__"}
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

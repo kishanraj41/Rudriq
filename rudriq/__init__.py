@@ -18,7 +18,7 @@ both domains into a single unified trace, enabling cross-domain root-cause
 analysis when LLM behavior changes.
 """
 
-__version__ = "0.1.1.dev5"
+__version__ = "0.2.0a1"
 
 from rudriq.analyzer.diagnose import diagnose
 from rudriq.core.tracker import get_tracker

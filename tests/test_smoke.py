@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from importlib.metadata import version
+
 
 def test_package_imports() -> None:
     import rudriq
 
-    assert rudriq.__version__ == "0.1.1.dev5"
+    assert rudriq.__version__ == version("rudriq")
     assert hasattr(rudriq, "get_tracker")
     assert hasattr(rudriq, "diagnose")
 
@@ -47,7 +49,7 @@ def test_diagnose_accepts_target_and_baseline() -> None:
 
 def test_audit_report_returns_v005_structure() -> None:
     """generate_audit_report (legacy API) returns the v0.0.5 audit shape."""
-    from rudriq.export.audit import generate_audit_report, AUDIT_SCHEMA_VERSION
+    from rudriq.export.audit import AUDIT_SCHEMA_VERSION, generate_audit_report
 
     result = generate_audit_report()
     assert result["schema_version"] == AUDIT_SCHEMA_VERSION

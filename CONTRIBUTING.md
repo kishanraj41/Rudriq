@@ -9,18 +9,21 @@ git clone https://github.com/kishanraj41/rudriq.git
 cd rudriq
 python -m venv .venv
 source .venv/bin/activate          # or .venv\Scripts\Activate.ps1 on Windows
-pip install -e ".[dev,llm,lineage]"
-pytest tests/ -v
+python -m pip install -e ".[dev,lineage,llm,langchain,pdf]"
+python -m pytest -q -rs
 ```
 
-You should see 78+ tests passing.
+For a core-only environment, install `.[dev]`; tests that require optional
+integrations will skip. CI also runs the full integration suite and smoke-tests
+the installed wheel. To regenerate the README terminal captures, install Pillow
+and run `python scripts/capture_readme.py` from this environment.
 
 ## What we welcome
 
 - **Bug reports.** Especially anything where RudriQ produces wrong output (incorrect linking, wrong audit report content, broken roundtrip). Open an issue with a minimal reproducer.
 - **Documentation improvements.** Any docs change that would have helped you understand the project faster.
 - **Tests.** Additional tests for edge cases, especially in the linker and audit exporter.
-- **New linker strategies.** The three current strategies (object identity, content hash, name match) cover the common cases. New strategies for new domains are welcome via the `LinkerHook` Protocol.
+- **New linker strategies.** The current strategies use object identity, a matching content hash, or retrieval-aware substring matching. New strategies for new domains are welcome via the `LinkerHook` Protocol.
 
 ## What we are deferring
 
