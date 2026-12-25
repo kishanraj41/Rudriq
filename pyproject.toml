@@ -45,7 +45,7 @@ dependencies = [
 
 [project.optional-dependencies]
 llm = [
-    "traceloop-sdk>=0.30",
+    "opentelemetry-instrumentation-openai>=0.64.2,<0.65",
     # Pinned to a tested OpenAI SDK range. Our auto_capture module
     # monkey-patches openai.resources.embeddings.Embeddings.create and
     # openai.resources.chat.completions.Completions.create — internals
@@ -58,7 +58,10 @@ lineage = [
     # and the post_record callback added in 0.6. 0.7.1 is the floor:
     # it gives every derived pandas frame its own lineage id (0.7.0
     # and older emitted parent == child for most transforms).
-    "autolineage>=0.7.1,<0.9",
+    "autolineage>=0.7.1,<0.10",
+]
+langchain = [
+    "langchain-core>=1.0,<2",
 ]
 evaluate = [
     # Semantic evaluators (retrieval_relevance, groundedness) need
@@ -80,9 +83,10 @@ pdf = [
     "fpdf2>=2.7",
 ]
 all = [
-    "traceloop-sdk>=0.30",
+    "opentelemetry-instrumentation-openai>=0.64.2,<0.65",
     "openai>=1.0,<2.0",
-    "autolineage>=0.7.1,<0.9",
+    "autolineage>=0.7.1,<0.10",
+    "langchain-core>=1.0,<2",
     "fastembed>=0.3,<1.0",
     "numpy>=1.24",
     "fpdf2>=2.7",

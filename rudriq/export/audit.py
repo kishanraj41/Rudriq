@@ -79,6 +79,11 @@ _LLM_KINDS = {
     NodeKind.LLM_COMPLETION,
 }
 
+_NO_LLM_WARNING = (
+    "No LLM calls were recorded. If calls were expected, check rudriq[llm], "
+    "instrumentation startup and the selected run ID before relying on this report."
+)
+
 
 # ---------------------------------------------------------------------------
 # Determinism helpers
@@ -122,6 +127,7 @@ def _compute_summary(graph: TraceGraph) -> dict[str, Any]:
             "linked_llm_calls": 0,
             "unlinked_llm_calls": 0,
             "libraries_seen": [],
+            "capture_warning": _NO_LLM_WARNING,
         }
 
     started_at = min(n.started_at for n in graph.nodes)
@@ -165,6 +171,7 @@ def _compute_summary(graph: TraceGraph) -> dict[str, Any]:
         "linked_llm_calls": len(linked_llm_ids),
         "unlinked_llm_calls": unlinked_count,
         "libraries_seen": libraries,
+        "capture_warning": _NO_LLM_WARNING if not llm_count else None,
     }
 
 
@@ -809,6 +816,8 @@ def export_audit_markdown(
     lines.append(f"**Run ID:** `{graph.run_id}`  ")
     lines.append(f"**Schema version:** `{AUDIT_SCHEMA_VERSION}`")
     lines.append("")
+    if summary["capture_warning"]:
+        lines.extend([f"> **Warning:** {summary['capture_warning']}", ""])
 
     # Summary section
     lines.append("## Summary")

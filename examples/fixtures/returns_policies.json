@@ -1,0 +1,17 @@
+[
+  {
+    "id": "returns:current",
+    "archived": false,
+    "text": "The return window for unused online orders is 30 days from delivery."
+  },
+  {
+    "id": "returns:archived",
+    "archived": true,
+    "text": "The standard return window for an online purchase was 14 days from checkout."
+  },
+  {
+    "id": "exchanges:current",
+    "archived": false,
+    "text": "For exchanges, contact support with your receipt."
+  }
+]

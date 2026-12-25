@@ -7,8 +7,8 @@ This module:
 
 1. Activates AutoLineage hooks if the ``[lineage]`` extra is installed,
    so data pipeline operations are captured.
-2. Initializes Traceloop (OpenLLMetry) if the ``[llm]`` extra is installed,
-   so LLM calls and RAG operations are captured.
+2. Instruments OpenAI directly with the ``[llm]`` extra, without
+   initializing a hosted telemetry client or exporter.
 3. Installs the RudriQ linker, which correlates spans from both domains
    into a unified OpenTelemetry trace.
 
@@ -20,12 +20,21 @@ from __future__ import annotations
 import logging
 import os
 from datetime import datetime, timezone
+from threading import Lock
 from typing import Any
+from weakref import WeakKeyDictionary
 
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+
+from rudriq.core.config import content_capture_enabled
 from rudriq.linker import install_linker
+from rudriq.processors import RudriQSpanProcessor
 
 _LOG = logging.getLogger("rudriq")
 _INSTALLED = False
+_processors: WeakKeyDictionary[TracerProvider, RudriQSpanProcessor] = WeakKeyDictionary()
+_processor_lock = Lock()
 
 # Holds the run_id under which AutoLineage records get mirrored. Set by
 # RudriQSpanProcessor.__init__ so subsequently-captured AutoLineage records
@@ -168,7 +177,7 @@ def _extract_obj_preview(obj: Any) -> str:
             dtypes = obj.dtypes  # Series of column-name -> dtype, no __getitem__ trigger
             string_col_names = [
                 name for name, dt in dtypes.items()
-                if dt == object or pd.api.types.is_string_dtype(dt)
+                if pd.api.types.is_object_dtype(dt) or pd.api.types.is_string_dtype(dt)
             ]
 
             target_col = None
@@ -433,7 +442,6 @@ def _activate_autolineage() -> bool:
         # AutoLineage holds both at the same time.
         try:
             from autolineage.auto import get_tracker as _get_al_tracker
-            from rudriq.linker import register_object_identity
 
             tracker = _get_al_tracker()
             if tracker is None:
@@ -498,50 +506,25 @@ def _activate_autolineage() -> bool:
         return False
 
 
-def _activate_traceloop() -> bool:
-    """Initialize Traceloop (OpenLLMetry) if available. Returns True iff activated."""
+def _activate_openai(provider: TracerProvider) -> bool:
+    """Use OpenLLMetry directly, without hosted SDK initialization."""
     try:
-        # If the operator enabled RudriQ content capture, propagate to
-        # OpenLLMetry BEFORE Traceloop.init() reads its env. We never
-        # silently enable content capture in a downstream library —
-        # only when RudriQ's flag is on. setdefault preserves an
-        # explicit user override.
-        from rudriq.core.config import content_capture_enabled
-
-        if content_capture_enabled():
-            os.environ.setdefault("TRACELOOP_TRACE_CONTENT", "true")
-            # Newer OTel GenAI semconv env var; set both for compatibility
-            # across openllmetry-openai versions.
-            os.environ.setdefault(
-                "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT", "true"
-            )
-            _LOG.info(
-                "RudriQ: content capture enabled — OpenLLMetry will record "
-                "prompt/completion. Previews truncated per RUDRIQ_PREVIEW_CHARS."
-            )
-
-        from traceloop.sdk import Traceloop
-
-        # Note: rudriq.processors.auto_capture.install_all() has already
-        # run from _install() below, BEFORE we get here. That ordering
-        # is load-bearing — it makes our patch innermost when Traceloop
-        # wraps on top, so by the time our wrapper executes, the active
-        # span context Traceloop established is readable.
-
-        Traceloop.init(
-            app_name="rudriq-app",
-            disable_batch=True,
-        )
-        _LOG.info("RudriQ: Traceloop (OpenLLMetry) initialized for LLM tracing.")
-        return True
+        from opentelemetry.instrumentation.openai import OpenAIInstrumentor
     except ImportError:
-        _LOG.debug(
-            "RudriQ: Traceloop not installed; LLM call capture disabled. "
-            "Install with: pip install 'rudriq[llm]'"
-        )
+        _LOG.warning("OpenAI tracing unavailable. Install rudriq[llm] to capture calls.")
         return False
-    except Exception as exc:  # noqa: BLE001
-        _LOG.warning("RudriQ: Traceloop init failed: %s", exc)
+    try:
+        # The upstream instrumentor otherwise defaults to capturing content.
+        os.environ.setdefault("TRACELOOP_TRACE_CONTENT", str(content_capture_enabled()).lower())
+        instrumentor = OpenAIInstrumentor()
+        if not instrumentor.is_instrumented_by_opentelemetry:
+            instrumentor.instrument(tracer_provider=provider)
+        if not instrumentor.is_instrumented_by_opentelemetry:
+            _LOG.warning("OpenAI instrumentation did not start; check SDK compatibility.")
+            return False
+        return True
+    except Exception as exc:
+        _LOG.warning("OpenAI instrumentation failed: %s", exc)
         return False
 
 
@@ -553,31 +536,24 @@ def _install() -> None:
 
     # Install SDK auto-capture FIRST and unconditionally. This patches
     # openai/anthropic SDK methods (no-op if those SDKs aren't installed)
-    # so that when Traceloop later wraps them, our patch is innermost
-    # and runs inside the span context Traceloop creates. It also lets
-    # users without Traceloop benefit by manually starting OTel spans.
+    # so our patch runs inside the OpenAI instrumentor's span context.
     try:
         from rudriq.processors.auto_capture import install_all as _install_capture
         _install_capture()
     except Exception as exc:  # noqa: BLE001
-        _LOG.debug("Auto-capture install failed: %s", exc)
+        _LOG.warning("Auto-capture install failed: %s", exc)
 
     lineage_active = _activate_autolineage()
-    llm_active = _activate_traceloop()
-    install_linker(lineage_enabled=lineage_active, llm_enabled=llm_active)
-
-    # Register our SpanProcessor on the global TracerProvider so that
-    # every OTel span (whether emitted by Traceloop, OpenInference, or
-    # user code) flows through our linker.
+    llm_active = False
     try:
-        from opentelemetry import trace
-        from opentelemetry.sdk.trace import TracerProvider
-
         provider = trace.get_tracer_provider()
+        if isinstance(provider, trace.ProxyTracerProvider):
+            # A plain SDK provider has no exporters. Preserve an existing one.
+            trace.set_tracer_provider(TracerProvider())
+            provider = trace.get_tracer_provider()
         if isinstance(provider, TracerProvider):
-            from rudriq.processors import RudriQSpanProcessor
-            provider.add_span_processor(RudriQSpanProcessor())
-            _LOG.info("RudriQ SpanProcessor registered with global TracerProvider.")
+            install_processor(provider)
+            llm_active = _activate_openai(provider)
         else:
             _LOG.warning(
                 "Global TracerProvider is not an SDK TracerProvider; "
@@ -587,24 +563,26 @@ def _install() -> None:
     except Exception as exc:  # noqa: BLE001
         _LOG.warning("Failed to install RudriQ SpanProcessor: %s", exc)
 
+    install_linker(lineage_enabled=lineage_active, llm_enabled=llm_active)
     _INSTALLED = True
 
-    if not lineage_active and not llm_active:
-        _LOG.warning(
-            "RudriQ: Neither AutoLineage nor Traceloop is installed. "
-            "Install with: pip install 'rudriq[all]'"
-        )
+
+def install_processor(provider: TracerProvider) -> RudriQSpanProcessor:
+    """Attach once per SDK provider and return the processor owning this run."""
+    with _processor_lock:
+        if provider not in _processors:
+            processor = RudriQSpanProcessor()
+            provider.add_span_processor(processor)
+            _processors[provider] = processor
+        return _processors[provider]
 
 
-def install_processor(provider) -> None:
-    """
-    Public helper for users with a custom TracerProvider setup.
-
-    Call this after creating your own TracerProvider but before
-    importing rudriq.auto, or after if you set up your provider later.
-    """
-    from rudriq.processors import RudriQSpanProcessor
-    provider.add_span_processor(RudriQSpanProcessor())
+def get_processor() -> RudriQSpanProcessor:
+    """Return the auto-installed processor without starting another run."""
+    provider = trace.get_tracer_provider()
+    if provider not in _processors:
+        raise RuntimeError("No RudriQ processor registered on the active tracer provider.")
+    return _processors[provider]
 
 
 _install()

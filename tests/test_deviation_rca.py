@@ -7,11 +7,14 @@ than insisting on exact magic-number scores.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 
 import pytest
 
+from rudriq import diagnose
 from rudriq.analyzer.deviation_rca import DeviationRCA, RootCauseCandidate
+from rudriq.cli import main
 from rudriq.core.schema import (
     EdgeKind,
     LinkMethod,
@@ -20,6 +23,7 @@ from rudriq.core.schema import (
     TraceGraph,
     TraceNode,
 )
+from rudriq.storage import duckdb_backend
 
 
 def _node(nid: str, kind: NodeKind, lib: str, op: str, md: dict | None = None):
@@ -72,6 +76,61 @@ def _chain_graph(extra_meta: dict | None = None) -> TraceGraph:
 # ---------------------------------------------------------------------------
 # Basic shape: empty / unknown / candidate dataclass
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def stored_chain(tmp_path, monkeypatch):
+    db = duckdb_backend.DuckDBStorage(db_path=tmp_path / "diagnose.duckdb")
+    monkeypatch.setattr(duckdb_backend, "_default", db)
+    current = _chain_graph()
+    db.replace_run(current)
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def test_public_diagnosis_matches_cli_and_uses_baseline(stored_chain, capsys):
+    baseline = _chain_graph({"filter": {"autolineage.shape": [1000, 5]}})
+    baseline.run_id = "good"
+    for node in baseline.nodes:
+        node.node_id = "good-" + node.node_id
+    for edge in baseline.edges:
+        edge.parent_id = "good-" + edge.parent_id
+        edge.child_id = "good-" + edge.child_id
+    stored_chain.replace_run(baseline)
+    result = diagnose(run_id="r", target_node_id="chat", baseline_run_id="good", top=2)
+    assert result["summary"]["has_baseline"]
+    expected = DeviationRCA(baseline_graph=baseline).analyze(_chain_graph(), "chat")
+    assert result["root_causes"] == [c.to_dict() for c in expected[:2]]
+    assert main(["diagnose", "--run-id", "r", "--target", "chat",
+                 "--baseline-run-id", "good", "--top", "2", "--format", "json"]) == 0
+    assert json.loads(capsys.readouterr().out) == result["root_causes"]
+
+
+def test_missing_baseline_is_explicit(stored_chain, capsys):
+    result = diagnose(run_id="r", target_node_id="chat", baseline_run_id="gone")
+    assert not result["summary"]["has_baseline"]
+    assert result["root_causes"] == diagnose(run_id="r", target_node_id="chat")["root_causes"]
+    assert "gone" in " ".join(result["notes"])
+    assert main(["diagnose", "--run-id", "r", "--target", "chat",
+                 "--baseline-run-id", "gone", "--format", "json"]) == 0
+    captured = capsys.readouterr()
+    assert "gone" in captured.err
+    assert json.loads(captured.out) == result["root_causes"]
+
+
+def test_invalid_inputs_are_not_empty_successes(stored_chain):
+    with pytest.raises(LookupError):
+        diagnose(run_id="absent", target_node_id="chat")
+    with pytest.raises(ValueError):
+        diagnose(run_id="r", target_node_id="absent")
+    with pytest.raises(ValueError):
+        diagnose(run_id="r", target_node_id="chat", top=0)
+    assert main(["diagnose", "--run-id", "absent", "--target", "chat"]) == 1
+    assert main(["diagnose", "--run-id", "r"]) == 2
+    assert main(["diagnose", "--run-id", "r", "--target", "absent"]) == 2
+    assert diagnose(run_id="r", target_node_id="read")["root_causes"] == []
 
 
 def test_returns_empty_for_unknown_target():
@@ -175,20 +234,21 @@ def test_no_baseline_means_no_structural_evidence_entry():
 # ---------------------------------------------------------------------------
 
 
-def test_weak_link_confidence_lowers_score():
-    """A 0.5 link should produce path_confidence=0.5 in the closer parent."""
+@pytest.mark.parametrize("confidence", [0.0, 0.5])
+def test_weak_link_confidence_lowers_score(confidence):
+    """Zero confidence must not be interpreted as full confidence."""
     nodes = [
         _node("weak_parent", NodeKind.DATA_TRANSFORM, "pandas", "merge"),
         _node("chat", NodeKind.LLM_CHAT, "openai", "chat"),
     ]
-    edges = [_edge("weak_parent", "chat", conf=0.5)]
+    edges = [_edge("weak_parent", "chat", conf=confidence)]
     g = TraceGraph(
         run_id="r", created_at=datetime.now(timezone.utc),
         metadata={}, nodes=nodes, edges=edges,
     )
     candidates = DeviationRCA().analyze(g, "chat")
     assert len(candidates) == 1
-    assert candidates[0].evidence["path_confidence"] == 0.5
+    assert candidates[0].evidence["path_confidence"] == confidence
 
 
 def test_path_confidence_is_cumulative_product():

@@ -22,3 +22,7 @@ RUDRIQ_LINK_METHOD = "rudriq.link_method"
 # Confidence of the link [0.0, 1.0]. 1.0 for object_identity, 0.8 for
 # content_hash, 0.5 for name_match.
 RUDRIQ_LINK_CONFIDENCE = "rudriq.link_confidence"
+
+# Prompt inputs that an explicit capture hook could not link to a
+# uniquely observed retrieval result. Such a prompt has partial coverage.
+RUDRIQ_UNRESOLVED_SOURCE_COUNT = "rudriq.unresolved_source_count"

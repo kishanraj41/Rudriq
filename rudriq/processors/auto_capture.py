@@ -8,23 +8,10 @@ RudriQ's record_llm_input side-channel by span_id.
 
 Layer ordering (load-bearing)
 -----------------------------
-We install our wrappers BEFORE Traceloop.init() runs, NOT after. This
-is the opposite of the obvious instinct (and an earlier draft of the
-design). The reasoning:
-
-* Traceloop's instrumentor uses ``wrapt.wrap_function_wrapper`` /
-  class-attribute reassignment. Whichever patcher runs LAST becomes
-  the OUTERMOST wrapper at call time.
-* If we wrap last, we wrap on top of Traceloop. At call time our
-  wrapper runs first — but Traceloop has not yet entered its span
-  context, so ``trace.get_current_span()`` returns the no-op invalid
-  span and our recording silently no-ops.
-* If we wrap first, Traceloop wraps on top. At call time Traceloop's
-  wrapper enters its span context, then calls the inner chain (us),
-  and we read the active span_id correctly.
-
-Practical consequence: ``rudriq.auto._activate_traceloop`` calls
-``install_all()`` BEFORE ``Traceloop.init()``.
+``rudriq.auto`` calls ``install_all()`` before enabling OpenLLMetry's
+OpenAI instrumentor. The last wrapper installed runs first: it creates
+the span, then calls our wrapper inside that span. Reversing the order
+can leave us with an invalid span ID or the parent span's ID.
 
 Best-effort, never breaks user code
 -----------------------------------
@@ -42,7 +29,6 @@ from __future__ import annotations
 
 import functools
 import logging
-from typing import Any
 
 from opentelemetry import trace
 
@@ -85,7 +71,7 @@ def _wrap_method_for_input_capture(original_method, input_param_name: str):
     ---------------------------
     The wrapper does NOT detach the context token after the call.
     Reason: ``on_end`` fires AFTER our wrapper returns (during
-    Traceloop's ``__exit__`` of its ``start_as_current_span``), so
+    the instrumentor's ``__exit__`` of its ``start_as_current_span``), so
     detaching here makes the value disappear before ``on_end`` can
     retrieve it. Instead, each subsequent call's ``attach`` creates a
     new context layer; ``retrieve_input_from_context`` always returns
@@ -145,8 +131,8 @@ def install_openai_auto_capture() -> bool:
     instead of calling this directly.
     """
     try:
-        from openai.resources.embeddings import Embeddings
         from openai.resources.chat.completions import Completions
+        from openai.resources.embeddings import Embeddings
     except ImportError:
         _LOG.debug("RudriQ: openai SDK not installed; auto-capture skipped.")
         return False
@@ -206,8 +192,8 @@ def install_pandas_lid_propagation() -> bool:
       -> df['col'] (registered here against df's node_id)
       -> series.tolist() (registered here against series's node_id == df's)
 
-    We register through RudriQ's ``_object_registry`` directly (not
-    through AutoLineage) because the propagated node_id is a derivation
+    We register with RudriQ's linker (not through AutoLineage)
+    because the propagated node_id is a derivation
     marker, not a new lineage operation. AutoLineage's record of the
     upstream operation is what the linker ultimately points to.
     """
@@ -218,7 +204,7 @@ def install_pandas_lid_propagation() -> bool:
         return False
 
     try:
-        from rudriq.linker import _object_registry, register_object_identity
+        from rudriq.linker import get_registered_node_id, register_object_identity
     except ImportError:
         return False
 
@@ -228,8 +214,8 @@ def install_pandas_lid_propagation() -> bool:
     def wrapped_getitem(self, key):
         result = orig_getitem(self, key)
         try:
-            parent_id = _object_registry.get(id(self))
-            if parent_id is not None and id(result) not in _object_registry:
+            parent_id = get_registered_node_id(self)
+            if parent_id is not None and get_registered_node_id(result) is None:
                 # Don't clobber: AutoLineage may already have assigned
                 # a fresh lid (e.g. for boolean-mask filtering, which
                 # AL tracks as a transformation). Only register results
@@ -247,7 +233,7 @@ def install_pandas_lid_propagation() -> bool:
     def wrapped_tolist(self):
         result = orig_tolist(self)
         try:
-            parent_id = _object_registry.get(id(self))
+            parent_id = get_registered_node_id(self)
             if parent_id is not None:
                 register_object_identity(result, parent_id)
                 # Also register each element so list slicing preserves
@@ -261,7 +247,7 @@ def install_pandas_lid_propagation() -> bool:
                 # registration still works for the no-slice case.
                 if len(result) < 100_000:
                     for elem in result:
-                        if id(elem) not in _object_registry:
+                        if get_registered_node_id(elem) is None:
                             register_object_identity(elem, parent_id)
         except Exception as exc:  # noqa: BLE001
             _LOG.debug("tolist propagation failed: %s", exc)

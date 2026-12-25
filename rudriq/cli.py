@@ -1,7 +1,12 @@
 """
 RudriQ command-line interface.
 
-    rudriq diagnose [--target METRIC] [--baseline PATH]
+    rudriq demo [refund|graph-rag|vector-rag] [--output FILE.rq]
+    rudriq record --run-id ID --output FILE.rq
+    rudriq replay FILE.rq [--target NODE_ID] [--baseline FILE.rq]
+    rudriq diff BASELINE.rq CURRENT.rq
+    rudriq check FILE.rq [--require-source ID] [--forbid-source ID]
+    rudriq diagnose --run-id ID --target NODE_ID [--baseline-run-id ID]
     rudriq audit    --run-id ID [--format FORMAT] [--output FILE]
     rudriq evaluate --run-id ID [--metrics LIST] [--format FORMAT]
     rudriq version
@@ -14,80 +19,216 @@ import json
 import sys
 
 from rudriq import __version__
-from rudriq.analyzer.diagnose import diagnose
+from rudriq.analyzer.diagnose import diagnose, diagnose_graph
+from rudriq.analyzer.trace_diff import check_sources, compare_traces, unresolved_prompt_sources
+from rudriq.core.schema import NodeKind
 from rudriq.export.audit import export_audit_json, export_audit_markdown
+from rudriq.recording import read_recording, write_recording
+
+
+def _cmd_demo(args: argparse.Namespace) -> int:
+    try:
+        if args.scenario == "graph-rag":
+            from rudriq.graph_demo import run_graph_demo
+
+            print(run_graph_demo(recording_path=args.output, fixed=args.fixed))
+        elif args.scenario == "vector-rag":
+            from rudriq.vector_demo import run_vector_demo
+
+            print(run_vector_demo(recording_path=args.output, fixed=args.fixed))
+        else:
+            if args.fixed:
+                raise ValueError("--fixed is only supported for the graph-rag and vector-rag demos")
+            from rudriq.demo import run_demo
+
+            print(run_demo(recording_path=args.output))
+    except ImportError as exc:
+        print(f"error: {exc}. Install the llm and lineage extras.", file=sys.stderr)
+        return 1
+    except (RuntimeError, ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def _cmd_diagnose(args: argparse.Namespace) -> int:
-    # When --run-id is given, take the Day 17 Thread C deviation-weighted
-    # RCA path. When it isn't, fall back to the legacy v0.0.1 structural
-    # diagnose() stub so the original CLI contract still works for
-    # callers who haven't migrated.
-    if getattr(args, "run_id", None):
-        return _cmd_diagnose_rca(args)
-    result = diagnose(
-        target_metric=args.target,
-        baseline_path=args.baseline,
-    )
-    print(json.dumps(result, indent=2, default=str))
-    return 0
-
-
-def _cmd_diagnose_rca(args: argparse.Namespace) -> int:
-    """Deviation-weighted root-cause analysis on a stored run.
-
-    Honest framing: ranks SUSPECTS by deviation, not a causal proof.
-    The CLI output and JSON shape both surface that distinction so the
-    operator doesn't accidentally over-trust the ranking.
-    """
-    from rudriq.analyzer.deviation_rca import DeviationRCA
-    from rudriq.storage import get_default_storage
-
-    storage = get_default_storage()
-    graph = storage.load_run(args.run_id)
-    if graph is None:
-        print(f"error: no run found with id {args.run_id}", file=sys.stderr)
-        return 1
-
-    if not args.target:
-        print(
-            "error: --target NODE_ID is required when --run-id is given.",
-            file=sys.stderr,
+    """Keep the CLI JSON list compatible with earlier stored-run diagnoses."""
+    try:
+        result = diagnose(
+            target_metric=args.target if args.run_id is None else None,
+            baseline_path=args.baseline,
+            run_id=args.run_id,
+            target_node_id=args.target if args.run_id is not None else None,
+            baseline_run_id=args.baseline_run_id,
+            top=args.top,
         )
+    except LookupError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
         return 2
 
-    baseline = None
-    if getattr(args, "baseline_run_id", None):
-        baseline = storage.load_run(args.baseline_run_id)
-        if baseline is None:
-            print(
-                f"warning: baseline run {args.baseline_run_id} not found; "
-                f"structural deviation will not be scored.",
-                file=sys.stderr,
-            )
+    if args.run_id is None:
+        print(json.dumps(result, indent=2, default=str))
+        return 0
 
-    top = getattr(args, "top", 5) or 5
-    candidates = DeviationRCA(baseline_graph=baseline).analyze(graph, args.target)[:top]
-
+    candidates = result["root_causes"]
+    for warning in result["notes"][1:]:
+        print(f"warning: {warning}", file=sys.stderr)
     if args.format == "json":
-        print(json.dumps(
-            [c.to_dict() for c in candidates],
-            indent=2, sort_keys=True, default=str,
-        ))
+        print(json.dumps(candidates, indent=2, sort_keys=True, default=str))
         return 0
 
+    _print_suspects(args.target, result)
+    return 0
+
+
+def _print_suspects(target: str, result: dict) -> None:
+    candidates = result["root_causes"]
     if not candidates:
-        print(f"No upstream operations found for {args.target}.")
-        return 0
-    print(f"Top {len(candidates)} root-cause suspects for {args.target}:")
-    print("(Heuristic ranking by deviation — NOT a causal proof.)\n")
+        print(f"No upstream operations found for {target}.")
+        return
+    print(f"Top {len(candidates)} root-cause suspects for {target}:")
+    print(f"({result['notes'][0]})\n")
     for i, c in enumerate(candidates, 1):
-        print(f"{i}. {c.library}.{c.operation}  (node {c.node_id})")
-        print(f"   score {c.score:.3f}  | {c.chain_distance} hop(s) upstream")
-        for k, v in sorted(c.evidence.items()):
+        print(f"{i}. {c['library']}.{c['operation']}  (node {c['node_id']})")
+        print(f"   score {c['score']:.3f}  | {c['chain_distance']} hop(s) upstream")
+        for k, v in sorted(c["evidence"].items()):
             print(f"     - {k}: {v}")
         print()
+
+
+def _cmd_record(args: argparse.Namespace) -> int:
+    from rudriq.storage import get_default_storage
+
+    try:
+        graph = get_default_storage().load_run(args.run_id)
+        if graph is None:
+            raise LookupError(f"no run found with id {args.run_id}")
+        output = write_recording(graph, args.output)
+    except (LookupError, ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(f"Recorded {len(graph.nodes)} operations and {len(graph.edges)} links to {output}")
     return 0
+
+
+def _cmd_replay(args: argparse.Namespace) -> int:
+    try:
+        if args.baseline is not None and args.target is None:
+            raise ValueError("--baseline requires --target NODE_ID")
+        if args.top < 1:
+            raise ValueError("--top must be positive")
+        graph = read_recording(args.recording)
+        baseline = read_recording(args.baseline) if args.baseline is not None else None
+        diagnosis = (
+            diagnose_graph(graph, args.target, baseline=baseline, top=args.top)
+            if args.target is not None else None
+        )
+    except (ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    warnings = []
+    kinds = {node.kind for node in graph.nodes}
+    if not kinds.intersection({NodeKind.LLM_CHAT, NodeKind.LLM_EMBEDDING, NodeKind.LLM_COMPLETION}):
+        warnings.append("No LLM calls were recorded.")
+    known_ids = {node.node_id for node in graph.nodes}
+    missing = {nid for e in graph.edges for nid in (e.parent_id, e.child_id) if nid not in known_ids}
+    if missing:
+        warnings.append(f"{len(missing)} linked operation(s) are missing from the recording.")
+    if unresolved := unresolved_prompt_sources(graph):
+        warnings.append(f"{unresolved} prompt source(s) could not be linked.")
+
+    if args.format == "json":
+        print(json.dumps({"trace": graph.to_dict(), "diagnosis": diagnosis, "warnings": warnings}))
+        return 0
+
+    print(f"Offline trace replay: {graph.run_id} (no application or model calls executed)")
+    print(f"{len(graph.nodes)} operations, {len(graph.edges)} links")
+    for warning in warnings:
+        print(f"Warning: {warning}")
+    parents: dict[str, list[str]] = {}
+    for e in graph.edges:
+        parents.setdefault(e.child_id, []).append(f"{e.parent_id} ({e.kind.value})")
+    for node in sorted(graph.nodes, key=lambda n: (n.started_at, n.node_id)):
+        print(f"  {node.started_at.isoformat()} {node.library}.{node.operation} [{node.node_id}]")
+        if node.node_id in parents:
+            print(f"    from {', '.join(parents[node.node_id])}")
+    if diagnosis is not None:
+        print()
+        _print_suspects(args.target, diagnosis)
+    return 0
+
+
+def _step_label(step: dict) -> str:
+    label = f"{step['library']}.{step['operation']}"
+    return f"{label} [{step['step_key']}]" if "step_key" in step else label
+
+
+def _source_label(evidence: dict) -> str:
+    source = evidence.get("source_id", "no source ID")
+    if "reached_prompt" in evidence:
+        reach = {True: "reached prompt", False: "not linked to prompt", None: "prompt reach unknown"}
+        return f"{source} ({reach[evidence['reached_prompt']]})"
+    return source
+
+
+def _cmd_diff(args: argparse.Namespace) -> int:
+    try:
+        result = compare_traces(read_recording(args.baseline), read_recording(args.current))
+    except (ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if args.format == "json":
+        print(json.dumps(result, indent=2))
+        return 0
+
+    for step in result["changed_steps"]:
+        print(f"Changed {_step_label(step['step'])}: "
+              f"{_source_label(step['before'])} -> {_source_label(step['after'])}")
+    for key, verb in (("removed_steps", "Removed"), ("added_steps", "Added")):
+        for step in result[key]:
+            print(f"{verb} {_step_label(step['step'])}: {_source_label(step)}")
+    for key, verb in (("removed_links", "Removed"), ("added_links", "Added")):
+        for link in result[key]:
+            print(f"{verb} {link['kind']} link: {_step_label(link['from'])} "
+                  f"-> {_step_label(link['to'])} ({link['count']})")
+    if not any(result.values()):
+        print("No changes in recorded sources, prompt reach, or graph structure.")
+    for step in result["ambiguous_steps"]:
+        print(f"Could not match {_step_label(step['step'])} reliably "
+              f"({step['before_count']} before, {step['after_count']} after).")
+    for warning in result["warnings"]:
+        print(f"Warning: {warning}")
+    return 0
+
+
+def _cmd_check(args: argparse.Namespace) -> int:
+    try:
+        result = check_sources(
+            read_recording(args.recording), require=set(args.require_source), forbid=set(args.forbid_source),
+            scope=args.scope,
+        )
+    except (ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if args.format == "json":
+        print(json.dumps(result, indent=2))
+    else:
+        scope = "recorded prompts" if args.scope == "prompt" else "recorded retrieval results"
+        for error in result["coverage_errors"]:
+            print(f"Insufficient coverage: {error}", file=sys.stderr)
+        for source in result["missing_required_sources"]:
+            print(f"Required source missing from {scope}: {source}")
+        for source in result["observed_forbidden_sources"]:
+            print(f"Forbidden source found in {scope}: {source}")
+        if result["passed"]:
+            print(f"Source checks passed for {scope}.")
+    if result["coverage_errors"]:
+        return 2
+    return 0 if result["passed"] else 1
 
 
 def _cmd_audit(args: argparse.Namespace) -> int:
@@ -272,12 +413,48 @@ def main(argv: list[str] | None = None) -> int:
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
+    p_demo = sub.add_parser("demo", help="Run a synthetic offline incident demo.")
+    p_demo.add_argument(
+        "scenario", nargs="?", choices=["refund", "graph-rag", "vector-rag"], default="refund",
+        help="Choose the refund incident (default), GraphRAG, or vector RAG.",
+    )
+    p_demo.add_argument("--output", metavar="FILE.rq", help="Also write a portable recording.")
+    p_demo.add_argument("--fixed", action="store_true", help="Use the corrected retrieval behavior.")
+    p_demo.set_defaults(func=_cmd_demo)
+
+    p_record = sub.add_parser("record", help="Export a stored run to a portable .rq file.")
+    p_record.add_argument("--run-id", required=True, help="Run to read from the local trace store.")
+    p_record.add_argument("--output", required=True, metavar="FILE.rq")
+    p_record.set_defaults(func=_cmd_record)
+
+    p_replay = sub.add_parser("replay", help="Inspect a .rq trace offline without rerunning the app.")
+    p_replay.add_argument("recording", metavar="FILE.rq")
+    p_replay.add_argument("--target", metavar="NODE_ID", help="Rank upstream suspects for a node.")
+    p_replay.add_argument("--baseline", metavar="FILE.rq", help="Compare against a second recording.")
+    p_replay.add_argument("--top", type=int, default=5, help="Maximum number of suspects to show.")
+    p_replay.add_argument("--format", choices=["text", "json"], default="text")
+    p_replay.set_defaults(func=_cmd_replay)
+
+    p_diff = sub.add_parser("diff", help="Compare sources and lineage in two offline recordings.")
+    p_diff.add_argument("baseline", metavar="BASELINE.rq")
+    p_diff.add_argument("current", metavar="CURRENT.rq")
+    p_diff.add_argument("--format", choices=["text", "json"], default="text")
+    p_diff.set_defaults(func=_cmd_diff)
+
+    p_check = sub.add_parser("check", help="Assert sources in recorded prompts or retrieval results.")
+    p_check.add_argument("recording", metavar="FILE.rq")
+    p_check.add_argument("--require-source", action="append", default=[], metavar="ID")
+    p_check.add_argument("--forbid-source", action="append", default=[], metavar="ID")
+    p_check.add_argument("--scope", choices=["prompt", "retrieval"], default="prompt")
+    p_check.add_argument("--format", choices=["text", "json"], default="text")
+    p_check.set_defaults(func=_cmd_check)
+
     p_diag = sub.add_parser(
         "diagnose",
         help=(
             "Cross-domain root-cause analysis. With --run-id + --target NODE, "
-            "ranks upstream operations by deviation (Day 17 Thread C). "
-            "Without --run-id, returns the legacy structural-summary stub."
+            "ranks upstream operations by deviation. "
+            "Without --run-id, returns the legacy structural summary."
         ),
     )
     # Legacy stub args (kept for backward compatibility with v0.0.1 callers).

@@ -17,7 +17,6 @@ from typing import Any
 
 from rudriq.core.schema import NodeKind, TraceNode, otel_nanos_to_utc
 
-
 # ---------------------------------------------------------------------------
 # Span name -> NodeKind classification
 # ---------------------------------------------------------------------------
@@ -28,7 +27,7 @@ def classify_span_kind(span_name: str, attributes: dict[str, Any]) -> NodeKind:
     Heuristically determine the canonical NodeKind for an OTel span.
 
     Examines the span name first (fast path), then falls back to
-    attributes (gen_ai.operation.name, gen_ai.system) for ambiguous
+    attributes (gen_ai.operation.name, gen_ai.provider.name or gen_ai.system) for ambiguous
     cases.
     """
     name_lower = span_name.lower()
@@ -45,15 +44,15 @@ def classify_span_kind(span_name: str, attributes: dict[str, Any]) -> NodeKind:
         return NodeKind.PROMPT_ASSEMBLY
 
     # Fallback: gen_ai.operation.name attribute (per spec).
-    op = attributes.get("gen_ai.operation.name", "").lower()
+    op = str(attributes.get("gen_ai.operation.name", "")).lower()
     if op == "embeddings":
         return NodeKind.LLM_EMBEDDING
-    if op in ("chat", "text_completion"):
+    if op in ("chat", "text_completion", "generate_content"):
         return NodeKind.LLM_CHAT
 
-    # System-level fallback: presence of gen_ai.system suggests an LLM op
+    # Provider-level fallback: a GenAI provider suggests an LLM op
     # even when the span name is generic ("openai.client.request").
-    if "gen_ai.system" in attributes:
+    if attributes.get("gen_ai.provider.name") or attributes.get("gen_ai.system"):
         return NodeKind.LLM_COMPLETION
 
     return NodeKind.UNKNOWN
@@ -81,8 +80,9 @@ def _extract_library(span_name: str, attributes: dict[str, Any]) -> str:
     "system" (openai, anthropic, pandas, ...), distinct from the
     operation (chat, embeddings, read_csv).
     """
-    if "gen_ai.system" in attributes:
-        return str(attributes["gen_ai.system"]).lower()
+    provider = attributes.get("gen_ai.provider.name") or attributes.get("gen_ai.system")
+    if provider:
+        return str(provider).lower()
     name_lower = span_name.lower()
     for prefix in ("openai", "anthropic", "google", "cohere", "mistral"):
         if prefix in name_lower:
@@ -261,6 +261,7 @@ def _extract_metadata(attributes: dict[str, Any]) -> dict[str, Any]:
     and most attributes are debug-only.
     """
     keep_keys = (
+        "gen_ai.provider.name",
         "gen_ai.system",
         "gen_ai.operation.name",
         "gen_ai.request.model",

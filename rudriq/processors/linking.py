@@ -30,6 +30,7 @@ during on_end processing.
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import uuid
 from collections import OrderedDict
@@ -94,7 +95,7 @@ _LOG = logging.getLogger("rudriq.processor")
 # stays bounded even for long-running processes that never explicitly
 # clear the channel.
 _INPUT_REGISTRY_MAX = 1000
-_inputs_by_span_id: "OrderedDict[str, Any]" = OrderedDict()
+_inputs_by_span_id: OrderedDict[str, Any] = OrderedDict()
 _inputs_lock = threading.Lock()
 
 
@@ -222,6 +223,7 @@ class RudriQSpanProcessor(SpanProcessor):
         self._run_id = run_id or uuid.uuid4().hex
         self._storage = get_default_storage()
         self._run_initialized = False
+        self._capture_warning_sent = False
         self._lock = threading.Lock()
 
         # Wire our run_id into the AutoLineage mirroring callback so
@@ -230,12 +232,10 @@ class RudriQSpanProcessor(SpanProcessor):
         # show full upstream chains without 'external' placeholders.
         # If rudriq.auto isn't imported yet (or autolineage isn't
         # installed), this is a graceful no-op.
-        try:
-            import rudriq.auto as _auto
-            if hasattr(_auto, "_set_autolineage_run_id"):
-                _auto._set_autolineage_run_id(self._run_id)
-        except Exception:  # noqa: BLE001
-            pass
+        # A manually configured processor must not activate global SDK hooks.
+        auto = sys.modules.get("rudriq.auto")
+        if hasattr(auto, "_set_autolineage_run_id"):
+            auto._set_autolineage_run_id(self._run_id)
 
     @property
     def run_id(self) -> str:
@@ -271,12 +271,17 @@ class RudriQSpanProcessor(SpanProcessor):
         # break the user's code, and one stale SpanProcessor with a
         # closed DuckDB handle (e.g., across pytest sessions where a
         # prior test's fixture closed its DB) must not poison sibling
-        # processors. We log at DEBUG and move on.
+        # processors. Warn once per run without exposing span content.
         try:
             self._on_end_impl(span)
         except Exception as exc:  # noqa: BLE001
-            _LOG.debug(
-                "RudriQSpanProcessor.on_end suppressed exception: %s", exc,
+            with self._lock:
+                if self._capture_warning_sent:
+                    return
+                self._capture_warning_sent = True
+            _LOG.warning(
+                "RudriQ span capture failed (%s); run %s may be incomplete.",
+                type(exc).__name__, self._run_id,
             )
 
     def _on_end_impl(self, span: ReadableSpan) -> None:
@@ -296,7 +301,7 @@ class RudriQSpanProcessor(SpanProcessor):
         )
 
         # If this is an LLM span, run the linker.
-        if is_genai_span(span_name):
+        if is_genai_span(span_name, attrs):
             llm_input = _consume_llm_input(span_id_hex) if span_id_hex else None
             if llm_input is None:
                 # Fallback: OTel context-keyed input (Day 12 Phase C).

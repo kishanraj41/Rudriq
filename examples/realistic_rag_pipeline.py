@@ -14,20 +14,8 @@ Usage:
 
 from __future__ import annotations
 
-# IMPORTANT ORDER (load-bearing):
-#   1. Set TRACELOOP_API_KEY *before* import rudriq.auto. rudriq.auto
-#      runs _activate_traceloop() at import time, which calls
-#      Traceloop.init(). Without an API key set, Traceloop bails before
-#      swapping the global ProxyTracerProvider, leaving us with no
-#      SDK provider to attach RudriQSpanProcessor to.
-#   2. Then import rudriq.auto — auto-capture wrappers + AutoLineage
-#      callback get wired.
-#   3. Then construct RudriQSpanProcessor and add it to Traceloop's
-#      provider.
-import os
-os.environ.setdefault("TRACELOOP_API_KEY", "tl_test_key_not_real")
-
 import json
+import os
 import tempfile
 import time
 from collections import Counter
@@ -36,38 +24,15 @@ from pathlib import Path
 import httpx
 import numpy as np
 import pandas as pd
-
-import rudriq.auto  # noqa: E402  (must come after env-var setup)
 from openai import OpenAI
-from opentelemetry import trace
-from rudriq.processors import RudriQSpanProcessor
-from rudriq.storage import get_default_storage
+
+import rudriq.auto
 from rudriq.export.audit import export_audit_json, export_audit_markdown
+from rudriq.linker import _object_registry
+from rudriq.storage import get_default_storage
 
-
-# ---------------------------------------------------------------------
-# OTel setup
-# ---------------------------------------------------------------------
-
-provider = trace.get_tracer_provider()
-rudriq_proc = RudriQSpanProcessor()
-
-# Defensive: when Traceloop is installed AND TRACELOOP_API_KEY is set,
-# rudriq.auto already added a SpanProcessor and Traceloop swapped the
-# global provider to an SDK one. Add ours too. If Traceloop isn't
-# installed, the global stays a ProxyTracerProvider, which doesn't
-# expose add_span_processor — fall back to creating our own.
-if hasattr(provider, "add_span_processor"):
-    provider.add_span_processor(rudriq_proc)
-else:
-    from opentelemetry.sdk.trace import TracerProvider
-    fallback = TracerProvider()
-    fallback.add_span_processor(rudriq_proc)
-    trace.set_tracer_provider(fallback)
-    provider = fallback
-
+rudriq_proc = rudriq.auto.get_processor()
 print(f"RudriQ run_id: {rudriq_proc.run_id}")
-print(f"Provider type: {type(provider).__name__}")
 
 
 # ---------------------------------------------------------------------
@@ -290,7 +255,6 @@ linked_llm = {
 print(f"  LLM calls linked to upstream: {len(linked_llm)}/{len(llm_node_ids)}")
 
 # Check linker registry size — proxy for memory growth
-from rudriq.linker import _object_registry
 print(f"  Linker registry size: {len(_object_registry)} entries")
 
 

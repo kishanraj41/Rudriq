@@ -139,7 +139,7 @@ class DeviationRCA:
                 # walked. A 0.5 link followed by a 1.0 link gives 0.5,
                 # not "average 0.75" — chain confidence shouldn't
                 # recover after a weak step.
-                new_path_conf = path_conf * (edge.confidence or 1.0)
+                new_path_conf = path_conf * edge.confidence
 
                 score, evidence = self._score_operation(
                     parent, new_dist, new_path_conf, baseline_shapes,

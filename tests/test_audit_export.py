@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -83,8 +83,21 @@ def _build_rag_graph(run_id: str = "audit-rag-1") -> TraceGraph:
     return g
 
 
+@pytest.mark.parametrize("with_data", [False, True])
+def test_missing_model_capture_is_visible_in_reports(temp_db, with_data):
+    from rudriq.export.audit import export_audit_json, export_audit_markdown
+
+    graph = TraceGraph(run_id="incomplete", created_at=datetime.now(timezone.utc))
+    if with_data:
+        graph.add_node(_build_rag_graph().nodes[0])
+    temp_db.replace_run(graph)
+    summary = json.loads(export_audit_json(graph.run_id))["summary"]
+    assert "No LLM calls" in summary["capture_warning"]
+    assert summary["capture_warning"] in export_audit_markdown(graph.run_id)
+
+
 def test_export_json_returns_schema_versioned_string(temp_db):
-    from rudriq.export.audit import export_audit_json, AUDIT_SCHEMA_VERSION
+    from rudriq.export.audit import AUDIT_SCHEMA_VERSION, export_audit_json
 
     temp_db.replace_run(_build_rag_graph())
     out = export_audit_json("audit-rag-1")
@@ -106,6 +119,7 @@ def test_export_json_summary_counts_match_graph(temp_db):
     assert s["total_nodes"] == 4
     assert s["data_nodes"] == 2
     assert s["llm_nodes"] == 2
+    assert s["capture_warning"] is None
     assert s["other_nodes"] == 0
     assert s["total_edges"] == 3
     assert s["direct_edges"] == 1

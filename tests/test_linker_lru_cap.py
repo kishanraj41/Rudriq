@@ -9,9 +9,11 @@ the cap is reached during an active pipeline.
 from __future__ import annotations
 
 import threading
+from weakref import ref
 
 import pytest
 
+from rudriq import linker
 from rudriq.linker import (
     DEFAULT_CACHE_SIZE,
     _content_registry,
@@ -127,6 +129,26 @@ def test_lookup_refreshes_lru_position():
     assert "node-B" not in values
     assert "node-C" in values
     assert "node-D" in values
+
+
+def test_recycled_address_does_not_inherit_dead_objects_lineage(monkeypatch):
+    class Tracked:
+        pass
+
+    original = Tracked()
+    original_ref = ref(original)
+    monkeypatch.setattr(linker, "id", lambda _: 123, raising=False)
+    register_object_identity(original, "old", extract_content=False)
+    assert linker.get_registered_node_id(original) == "old"
+    del original
+    assert original_ref() is None
+
+    replacement = Tracked()
+    assert linker.get_registered_node_id(replacement) is None
+    assert link_by_object_identity(replacement, {})[0] is None
+    assert 123 not in _object_registry
+    register_object_identity(replacement, "new", extract_content=False)
+    assert link_by_object_identity(replacement, {})[0] == "new"
 
 
 def test_content_registry_evicts_oldest_when_over_cap():

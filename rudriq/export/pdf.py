@@ -292,6 +292,8 @@ def _build_renderer(report: dict[str, Any]):
         # -- section renderers ---------------------------------------
         def _render_summary(self, summary: dict[str, Any]) -> None:
             self.h2("Summary")
+            if summary.get("capture_warning"):
+                self.kv("Warning:", summary["capture_warning"])
             # Pick the high-signal fields a human reader cares about,
             # in a deliberate order. Skip ``run_id`` (already shown in
             # the title block) and ``libraries_seen`` (list — render

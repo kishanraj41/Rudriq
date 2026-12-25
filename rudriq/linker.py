@@ -28,6 +28,7 @@ import os
 import threading
 from collections import OrderedDict
 from typing import Any, Protocol
+from weakref import ref
 
 from rudriq.core.schema import LinkMethod, compute_content_hash
 from rudriq.storage import get_default_storage
@@ -70,7 +71,11 @@ def _get_cache_size() -> int:
 # consults it on every gen_ai.* span. This is process-local because
 # id() is process-local. LRU-bounded (Day 11) — oldest entries evict
 # on overflow; access (lookup or re-register) refreshes position.
-_object_registry: "OrderedDict[int, str]" = OrderedDict()
+_object_registry: OrderedDict[int, str] = OrderedDict()
+# An address alone is not identity once CPython reuses it. Keep weak
+# references where supported and LRU-bounded strong refs for builtins
+# such as list and str that cannot be weakly referenced.
+_object_refs: dict[int, tuple[bool, Any]] = {}
 
 # Parallel content registry: node_id -> list of strings extracted from
 # the tracked object. Used by link_by_substring for retrieval-aware
@@ -79,13 +84,13 @@ _object_registry: "OrderedDict[int, str]" = OrderedDict()
 # from Day 8's tolist propagation) do NOT overwrite. This preserves
 # the bulk content (typically registered first) against finer-grained
 # per-element registrations that follow. LRU-bounded (Day 11).
-_content_registry: "OrderedDict[str, list[str]]" = OrderedDict()
+_content_registry: OrderedDict[str, list[str]] = OrderedDict()
 
 # Locks (Day 11). Reads-with-refresh and writes both mutate the
 # OrderedDict's order, so both paths need to hold the lock. Two locks
 # (not one) so substring matching's content-side scan doesn't block
 # rapid object-identity registrations from AutoLineage callbacks.
-_registry_lock = threading.Lock()
+_registry_lock = threading.RLock()
 _content_registry_lock = threading.Lock()
 
 # Cap is read once at module load. Tests override via _set_cache_size_for_tests.
@@ -97,25 +102,48 @@ def _set_cache_size_for_tests(size: int) -> None:
     global _cache_size
     with _registry_lock:
         _cache_size = size
-        while len(_object_registry) > _cache_size:
-            _object_registry.popitem(last=False)
+        _trim_object_registry_locked()
     with _content_registry_lock:
         while len(_content_registry) > _cache_size:
             _content_registry.popitem(last=False)
 
 
-def _register_in_object_registry_locked(key: int, node_id: str) -> None:
+def _trim_object_registry_locked() -> None:
+    while len(_object_registry) > _cache_size:
+        key, _ = _object_registry.popitem(last=False)
+        _object_refs.pop(key, None)
+
+
+def _register_in_object_registry_locked(obj: Any, node_id: str) -> None:
     """Insert/refresh object-registry entry. Caller holds _registry_lock."""
-    if key in _object_registry:
-        # Refresh: move to end (most recently used). Update value in
-        # case node_id changed (rare but legal).
-        _object_registry.move_to_end(key)
-        _object_registry[key] = node_id
-    else:
-        _object_registry[key] = node_id
-        # Enforce cap.
-        while len(_object_registry) > _cache_size:
-            _object_registry.popitem(last=False)
+    key = id(obj)
+    try:
+        _object_refs[key] = (True, ref(obj))
+    except TypeError:
+        _object_refs[key] = (False, obj)
+    _object_registry[key] = node_id
+    _object_registry.move_to_end(key)
+    _trim_object_registry_locked()
+
+
+def _registered_node_id_locked(obj: Any) -> str | None:
+    key = id(obj)
+    entry = _object_refs.get(key)
+    if entry is None:
+        return None
+    weak, value = entry
+    if (value() if weak else value) is not obj:
+        _object_refs.pop(key, None)
+        _object_registry.pop(key, None)
+        return None
+    _object_registry.move_to_end(key)
+    return _object_registry[key]
+
+
+def get_registered_node_id(obj: Any) -> str | None:
+    """Look up a live registered object, ignoring stale or recycled IDs."""
+    with _registry_lock:
+        return _registered_node_id_locked(obj)
 
 
 def _register_in_content_registry_locked(
@@ -201,11 +229,11 @@ def register_object_identity(
     """
     try:
         with _registry_lock:
-            _register_in_object_registry_locked(id(obj), node_id)
+            _register_in_object_registry_locked(obj, node_id)
             if isinstance(obj, (list, tuple)) and obj:
                 first = obj[0]
                 if first is not None:
-                    _register_in_object_registry_locked(id(first), node_id)
+                    _register_in_object_registry_locked(first, node_id)
     except Exception:
         return
 
@@ -223,6 +251,7 @@ def clear_object_registry() -> None:
     """Test-only: reset both the identity and content registries."""
     with _registry_lock:
         _object_registry.clear()
+        _object_refs.clear()
     with _content_registry_lock:
         _content_registry.clear()
 
@@ -263,19 +292,15 @@ def link_by_object_identity(
     """
     try:
         with _registry_lock:
-            input_key = id(llm_input)
-            if input_key in _object_registry:
-                node_id = _object_registry[input_key]
-                _object_registry.move_to_end(input_key)
+            node_id = _registered_node_id_locked(llm_input)
+            if node_id is not None:
                 return node_id, LinkMethod.OBJECT_IDENTITY.value, 1.0
 
             if isinstance(llm_input, (list, tuple)) and llm_input:
                 # Cap the scan so a 1M-token input doesn't tank the linker.
                 for elem in llm_input[:10_000]:
-                    elem_key = id(elem)
-                    if elem_key in _object_registry:
-                        node_id = _object_registry[elem_key]
-                        _object_registry.move_to_end(elem_key)
+                    node_id = _registered_node_id_locked(elem)
+                    if node_id is not None:
                         return node_id, LinkMethod.OBJECT_IDENTITY.value, 0.95
     except Exception as exc:  # noqa: BLE001
         _LOG.debug("object_identity match failed: %s", exc)
@@ -498,5 +523,12 @@ def install_linker(
     )
 
 
-def is_genai_span(span_name: str) -> bool:
-    return any(span_name.startswith(p) for p in _GENAI_SPAN_PREFIXES)
+def is_genai_span(span_name: str, attributes: dict[str, Any] | None = None) -> bool:
+    """Recognize legacy span names and provider-neutral GenAI attributes."""
+    attrs = attributes or {}
+    return bool(
+        attrs.get("gen_ai.provider.name")
+        or attrs.get("gen_ai.system")
+        or attrs.get("gen_ai.operation.name")
+        or span_name.startswith(_GENAI_SPAN_PREFIXES)
+    )
