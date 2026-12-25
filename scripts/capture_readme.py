@@ -94,8 +94,10 @@ def main() -> None:
         good = capture("demo", "vector-rag", "--fixed", "--output", "good.rq")
         bad = capture("demo", "vector-rag", "--output", "bad.rq")
         diff = capture("diff", "good.rq", "bad.rq")
-        rule = "--forbid-source", "bus-schedule:excerpt-1"
-        checks = [capture("check", "good.rq", *rule), capture("check", "bad.rq", *rule, expected=1)]
+        checks = [
+            capture("check", "good.rq", "--require-source", "wetland-guide:excerpt-1"),
+            capture("check", "bad.rq", "--forbid-source", "bus-schedule:excerpt-1", expected=1),
+        ]
         replay = capture("replay", "bad.rq", "--target", "recommendation")
 
     output = ROOT / "docs" / "images"

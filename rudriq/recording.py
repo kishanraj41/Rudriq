@@ -12,9 +12,15 @@ from tempfile import NamedTemporaryFile
 from typing import Any, TypeVar
 
 from rudriq.core.schema import EdgeKind, LinkMethod, NodeKind, TraceEdge, TraceGraph, TraceNode
-from rudriq.core.span_attributes import RUDRIQ_UNRESOLVED_SOURCE_COUNT
+from rudriq.core.span_attributes import (
+    FULL_TEXT_VERIFICATION,
+    RUDRIQ_PROMPT_VERIFICATION,
+    RUDRIQ_UNDECLARED_SOURCE_COUNT,
+    RUDRIQ_UNRESOLVED_SOURCE_COUNT,
+)
 
-RECORDING_VERSION = "rudriq.recording/1"
+_LEGACY_RECORDING_VERSION = "rudriq.recording/1"
+RECORDING_VERSION = "rudriq.recording/2"
 MAX_RECORDING_BYTES = 32 * 1024 * 1024
 _EnumT = TypeVar("_EnumT", bound=Enum)
 
@@ -39,11 +45,16 @@ def _identifier(value: Any) -> bool:
     return isinstance(value, str) and 0 < len(value) <= 512 and value.isprintable()
 
 
-def _portable_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
+def _portable_metadata(metadata: dict[str, Any], *, prompt_verification: bool) -> dict[str, Any]:
     result = {key: metadata[key] for key in _NUMERIC_METADATA if _number(metadata.get(key))}
     result.update({
         key: metadata[key] for key in _IDENTIFIER_METADATA if _identifier(metadata.get(key))
     })
+    if prompt_verification and metadata.get(RUDRIQ_PROMPT_VERIFICATION) == FULL_TEXT_VERIFICATION:
+        result[RUDRIQ_PROMPT_VERIFICATION] = FULL_TEXT_VERIFICATION
+        undeclared = metadata.get(RUDRIQ_UNDECLARED_SOURCE_COUNT)
+        if type(undeclared) is int and 0 < undeclared <= 2**53:
+            result[RUDRIQ_UNDECLARED_SOURCE_COUNT] = undeclared
     shape = metadata.get("autolineage.shape")
     if _number(shape):
         result["autolineage.shape"] = shape
@@ -89,9 +100,12 @@ def _enum(enum_type: type[_EnumT], value: Any) -> _EnumT:
 
 
 def _decode(payload: Any) -> TraceGraph:
-    if not isinstance(payload, dict) or payload.get("schema_version") != RECORDING_VERSION:
+    if not isinstance(payload, dict) or payload.get("schema_version") not in (
+        _LEGACY_RECORDING_VERSION, RECORDING_VERSION,
+    ):
         raise ValueError("Unsupported RudriQ recording version")
     doc = _fields(payload, "schema_version run_id created_at nodes edges", "recording")
+    verified = doc["schema_version"] == RECORDING_VERSION
     if not isinstance(doc["nodes"], list) or not isinstance(doc["edges"], list):
         raise ValueError("Recording nodes and edges must be arrays")
     graph = TraceGraph(run_id=_text(doc["run_id"], "run ID"), created_at=_timestamp(doc["created_at"]))
@@ -103,11 +117,14 @@ def _decode(payload: Any) -> TraceGraph:
             raise ValueError("Duplicate recording node ID")
         node_ids.add(node_id)
         metadata = item["metadata"]
-        if not isinstance(metadata, dict) or _portable_metadata(metadata) != metadata:
+        kind = _enum(NodeKind, item["kind"])
+        if not isinstance(metadata, dict) or _portable_metadata(
+            metadata, prompt_verification=verified and kind == NodeKind.PROMPT_ASSEMBLY,
+        ) != metadata:
             raise ValueError("Invalid or unsupported recording node metadata")
         graph.add_node(TraceNode(
             node_id=node_id,
-            kind=_enum(NodeKind, item["kind"]),
+            kind=kind,
             library=_text(item["library"], "library"),
             operation=_text(item["operation"], "operation"),
             started_at=_timestamp(item["started_at"]),
@@ -163,15 +180,22 @@ def write_recording(graph: TraceGraph, path: str | Path) -> Path:
     output = Path(path)
     if output.suffix.lower() != ".rq":
         raise ValueError("Recording output must use the .rq extension")
+    verified = any(
+        node.kind == NodeKind.PROMPT_ASSEMBLY
+        and node.metadata.get(RUDRIQ_PROMPT_VERIFICATION) == FULL_TEXT_VERIFICATION
+        for node in graph.nodes
+    )
     payload = {
-        "schema_version": RECORDING_VERSION,
+        "schema_version": RECORDING_VERSION if verified else _LEGACY_RECORDING_VERSION,
         "run_id": graph.run_id,
         "created_at": graph.created_at.isoformat(),
         "nodes": [{
             "node_id": n.node_id, "kind": n.kind.value, "library": n.library,
             "operation": n.operation, "started_at": n.started_at.isoformat(),
             "ended_at": n.ended_at.isoformat() if n.ended_at is not None else None,
-            "metadata": _portable_metadata(n.metadata),
+            "metadata": _portable_metadata(
+                n.metadata, prompt_verification=verified and n.kind == NodeKind.PROMPT_ASSEMBLY,
+            ),
         } for n in graph.nodes],
         "edges": [{
             "parent_id": e.parent_id, "child_id": e.child_id, "kind": e.kind.value,

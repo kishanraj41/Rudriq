@@ -249,7 +249,9 @@ assert "openai" not in sys.modules and "rudriq.auto" not in sys.modules
 
 def test_langchain_policy_regression_is_detected_by_offline_ci_gate(tmp_path):
     pytest.importorskip("langchain_core")
-    example = str(Path(__file__).resolve().parents[1] / "examples" / "langchain_rag.py")
+    examples = Path(__file__).resolve().parents[1] / "examples"
+    example = str(examples / "langchain_rag.py")
+    catalog = str(examples / "fixtures" / "returns_source_ids.json")
     baseline = str(tmp_path / "langchain-good.rq")
     current = str(tmp_path / "langchain-bad.rq")
     home = tmp_path / "no-database"
@@ -266,7 +268,8 @@ app = runpy.run_path({example!r})["main"]
 assert app(["--output", {baseline!r}]) == 0
 assert app(["--include-archived", "--output", {current!r}]) == 0
 assert main(["diff", {baseline!r}, {current!r}]) == 0
-gate = ["--require-source", "returns:current", "--forbid-source", "returns:archived"]
+gate = ["--require-source", "returns:current", "--forbid-source", "returns:archived",
+        "--source-catalog", {catalog!r}]
 assert main(["check", {baseline!r}, *gate]) == 0
 assert main(["check", {current!r}, *gate]) == 1
 """)

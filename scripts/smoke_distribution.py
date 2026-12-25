@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -47,12 +48,18 @@ def main() -> None:
             if source not in diff:
                 raise SystemExit(f"Distribution demo did not report {source}")
         run("replay", "bad.rq", "--target", "recommendation")
+        catalog = Path(directory) / "sources.json"
+        catalog.write_text(json.dumps([
+            "wetland-guide:excerpt-1", "bus-schedule:excerpt-1", "restoration-notes:excerpt-2",
+        ]), encoding="utf-8")
         rule = (
             "--require-source", "wetland-guide:excerpt-1",
             "--forbid-source", "bus-schedule:excerpt-1",
+            "--source-catalog", "sources.json",
         )
         run("check", "good.rq", *rule)
         run("check", "bad.rq", *rule, expected=1)
+        run("check", "good.rq", "--forbid-source", "bus-schedue:excerpt-1", expected=2)
 
     print(f"RudriQ {rudriq.__version__}: installed CLI, replay, diff, and CI checks passed")
 

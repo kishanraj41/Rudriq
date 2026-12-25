@@ -5,7 +5,7 @@ RudriQ command-line interface.
     rudriq record --run-id ID --output FILE.rq
     rudriq replay FILE.rq [--target NODE_ID] [--baseline FILE.rq]
     rudriq diff BASELINE.rq CURRENT.rq
-    rudriq check FILE.rq [--require-source ID] [--forbid-source ID]
+    rudriq check FILE.rq [--require-source ID] [--forbid-source ID] [--source-catalog FILE.json]
     rudriq diagnose --run-id ID --target NODE_ID [--baseline-run-id ID]
     rudriq audit    --run-id ID [--format FORMAT] [--output FILE]
     rudriq evaluate --run-id ID [--metrics LIST] [--format FORMAT]
@@ -17,10 +17,11 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 
 from rudriq import __version__
 from rudriq.analyzer.diagnose import diagnose, diagnose_graph
-from rudriq.analyzer.trace_diff import check_sources, compare_traces, unresolved_prompt_sources
+from rudriq.analyzer.trace_diff import check_sources, compare_traces, prompt_verification_warnings
 from rudriq.core.schema import NodeKind
 from rudriq.export.audit import export_audit_json, export_audit_markdown
 from rudriq.recording import read_recording, write_recording
@@ -138,8 +139,7 @@ def _cmd_replay(args: argparse.Namespace) -> int:
     missing = {nid for e in graph.edges for nid in (e.parent_id, e.child_id) if nid not in known_ids}
     if missing:
         warnings.append(f"{len(missing)} linked operation(s) are missing from the recording.")
-    if unresolved := unresolved_prompt_sources(graph):
-        warnings.append(f"{unresolved} prompt source(s) could not be linked.")
+    warnings.extend(prompt_verification_warnings(graph))
 
     if args.format == "json":
         print(json.dumps({"trace": graph.to_dict(), "diagnosis": diagnosis, "warnings": warnings}))
@@ -207,9 +207,15 @@ def _cmd_diff(args: argparse.Namespace) -> int:
 
 def _cmd_check(args: argparse.Namespace) -> int:
     try:
+        catalog = None
+        if args.source_catalog is not None:
+            ids = json.loads(args.source_catalog.read_text(encoding="utf-8"))
+            if not isinstance(ids, list) or not all(isinstance(value, str) for value in ids):
+                raise ValueError("source catalog must be a JSON array of stable source ID strings")
+            catalog = set(ids)
         result = check_sources(
             read_recording(args.recording), require=set(args.require_source), forbid=set(args.forbid_source),
-            scope=args.scope,
+            scope=args.scope, source_catalog=catalog,
         )
     except (ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -220,6 +226,9 @@ def _cmd_check(args: argparse.Namespace) -> int:
         scope = "recorded prompts" if args.scope == "prompt" else "recorded retrieval results"
         for error in result["coverage_errors"]:
             print(f"Insufficient coverage: {error}", file=sys.stderr)
+        if result["uncatalogued_retrieval_sources"]:
+            ids = ", ".join(result["uncatalogued_retrieval_sources"])
+            print(f"Retrieval IDs missing from catalog: {ids}", file=sys.stderr)
         for source in result["missing_required_sources"]:
             print(f"Required source missing from {scope}: {source}")
         for source in result["observed_forbidden_sources"]:
@@ -445,6 +454,10 @@ def main(argv: list[str] | None = None) -> int:
     p_check.add_argument("recording", metavar="FILE.rq")
     p_check.add_argument("--require-source", action="append", default=[], metavar="ID")
     p_check.add_argument("--forbid-source", action="append", default=[], metavar="ID")
+    p_check.add_argument(
+        "--source-catalog", type=Path, metavar="FILE.json",
+        help="JSON array of stable corpus IDs; validates rules for sources absent from this run.",
+    )
     p_check.add_argument("--scope", choices=["prompt", "retrieval"], default="prompt")
     p_check.add_argument("--format", choices=["text", "json"], default="text")
     p_check.set_defaults(func=_cmd_check)

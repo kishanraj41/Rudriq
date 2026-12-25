@@ -1,10 +1,25 @@
 # Changelog
 
-## Unreleased
+## v0.2.0a2 — December 24, 2026
+
+### Fixed
+- LangChain prompt checks compare whole observed chunks against the final model-input text in memory. Undeclared matches, unverified older prompts, and conflicting IDs now report incomplete coverage. Duplicate retrievals of the same stable ID and text no longer cause false failures.
+- `rudriq check` rejects unknown forbidden IDs. Use `--source-catalog` with stable corpus IDs to validate rules for sources filtered out before retrieval and catch IDs that don't match the catalog.
+- Updated the design-partner materials to describe retrieval debugging and CI without healthcare or compliance claims.
+
+### Compatibility
+- LangChain recordings with final-text verification use schema 2. Schema 1 recordings remain readable, but LangChain prompt checks require a fresh recording with final text. Retrieval-scope checks and explicit demo lineage still work with schema 1.
+
+## v0.2.0a1 — December 24, 2026
+
+### Added
+- Portable metadata-only `.rq` recordings, offline `replay`, baseline `diff`, and CI source checks.
+- LangChain retrieval instrumentation, offline policy and RAG demos, and a pilot using an external LangGraph app. This alpha recorded declared inputs; it did not verify final LangChain prompt text.
+- GitHub Actions for Linux and Windows, plus a verified wheel and source archive on [GitHub Releases](https://github.com/kishanraj41/Rudriq/releases/tag/v0.2.0a1).
 
 ### Changed
-- AutoLineage cap raised from `<0.8` to `<0.9` (`autolineage>=0.7.1,<0.9` in the `lineage` and `all` extras) so 0.8.0 can be installed. The floor stays 0.7.1.
-- AutoLineage floor raised to 0.7.1 (`autolineage>=0.7.1,<0.8` in the `lineage` and `all` extras). 0.7.1 gives every derived pandas frame its own lineage id; 0.7.0 and older recorded `parent == child` for most transforms. The previous pin (`<0.7`) also blocked every 0.7.x release.
+- OpenAI tracing uses a local OpenTelemetry provider when one is not already configured, without initializing a hosted telemetry client.
+- The `lineage` and `all` extras allow AutoLineage `>=0.7.1,<0.10`. Version 0.7.1 gives derived pandas frames distinct lineage IDs; 0.7.0 and older could record `parent == child` for transforms.
 - README rewritten: research-prototype status, install from GitHub (not on PyPI yet), a quickstart that obtains `run_id` the way the examples do, and no compliance, HIPAA BAA, SOC 2 or enterprise-tier claims.
 
 ### Fixed

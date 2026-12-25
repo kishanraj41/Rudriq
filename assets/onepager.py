@@ -1,9 +1,6 @@
 """Generate the RudriQ design-partner one-pager (PDF).
 
-The 30-second attachment for design-partner outreach. A compliance
-officer or ML lead reads this before deciding whether to reply, so
-every line earns its place — problem, what-it-does, why-different,
-proof, the-ask, on one Letter page.
+The one-page overview for engineers piloting RudriQ in a RAG application.
 
 Visual identity reuses the same accent and Latin-1 sanitization as
 ``rudriq.export.pdf`` so the brief and the audit report look like
@@ -68,7 +65,7 @@ class _OnePager(FPDF):
         self.set_creation_date(datetime(2026, 5, 25, tzinfo=timezone.utc))
         self.set_producer(_safe("RudriQ one-pager generator"))
         self.set_title(_safe("RudriQ - Design partner brief"))
-        self.set_subject(_safe("AI audit infrastructure for regulated AI"))
+        self.set_subject(_safe("RAG debugging and retrieval regression checks"))
 
     def cell(self, *args, **kwargs):
         if len(args) >= 3:
@@ -92,15 +89,11 @@ class _OnePager(FPDF):
         self.cell(0, 10, "RudriQ", new_x="LMARGIN", new_y="NEXT")
         self.set_font("Helvetica", "", 10.5)
         self.set_text_color(*DARK)
-        # The locked one-sentence headline. Audit-led, not debug-led:
-        # the wedge is "we produce the artifact a regulator wants",
-        # not "we help you debug your model." Order matters here.
         self.multi_cell(
             0, 4.8,
-            "RudriQ is self-hosted audit infrastructure for clinical AI: "
-            "it traces why an answer happened, proves whether it was "
-            "grounded, and produces a compliance-ready report — with "
-            "zero data leaving your environment.",
+            "RudriQ is a local Python tool for debugging retrieval. "
+            "See which source reached a prompt, compare against a known-good "
+            "run, and turn the fix into a CI check.",
             new_x="LMARGIN", new_y="NEXT",
         )
         # Accent rule.
@@ -148,10 +141,9 @@ class _OnePager(FPDF):
         self.set_text_color(*DARK)
         self.multi_cell(
             0, 4.6,
-            "We're looking for 2-3 design partners in regulated AI "
-            "(healthcare first) to shape RudriQ before GA. Free during "
-            "the partnership. You get the tool, direct input on the "
-            "roadmap, and audit artifacts for your own compliance needs.",
+            "We're looking for a LangChain team to try RudriQ on one "
+            "retrieval regression and see whether the resulting CI check "
+            "is useful enough to keep. Start with the offline demo in the README.",
             new_x="LMARGIN", new_y="NEXT",
         )
         self.ln(1)
@@ -159,8 +151,7 @@ class _OnePager(FPDF):
         self.set_text_color(*GRAY)
         self.cell(
             0, 4,
-            "Kishan Raj VG  -  github.com/kishanraj41/rudriq  -  "
-            "AutoLineage paper: papers.ssrn.com (search 'AutoLineage')",
+            "Kishan Raj VG  -  github.com/kishanraj41/rudriq",
         )
 
 
@@ -172,73 +163,41 @@ def build_pdf(output_path: str | Path = "rudriq_onepager.pdf") -> str:
     pdf.section(
         "The problem",
         [
-            # Audit-led framing: 'compliance exposure' before 'bug'.
-            # Note 'most LLM observability tools', not 'every' — the
-            # claim has to survive a skeptical eng-lead with a Datadog
-            # subscription.
-            "When a clinical AI system gives a wrong or unsupported "
-            "answer, regulated teams can't currently prove why it "
-            "happened or trace it back through the pipeline - and they "
-            "can't do it without sending data to a vendor cloud. For a "
-            "HIPAA-bound or EU AI Act-regulated team, \"we can't "
-            "explain what our AI did\" is a compliance and liability "
-            "exposure, not just an engineering gap. Most LLM "
-            "observability tools begin at the model call, which misses "
-            "the upstream data and retrieval failures that actually "
-            "cause bad answers - and they log to the cloud, which PHI "
-            "can't.",
+            "A reranker changes or a filter disappears. The model still "
+            "answers, but it quotes a stale policy. A retrieval result list "
+            "alone doesn't tell you what the model saw.",
         ],
     )
 
     pdf.section(
         "What RudriQ does",
         [
-            # Reordered audit-first, debugging-second. The deliverable
-            # (compliance artifact) is bullet one; the root-cause hook
-            # is the deliberate 'and-also' at the end.
-            "- Produces a deterministic, tamper-evident audit report "
-            "(Markdown / JSON / PDF) for every run - a compliance "
-            "artifact you store and verify, generated entirely "
-            "on-premise.",
-            "- Traces every answer back through retrieval and data "
-            "preparation to its source - the full provenance chain "
-            "behind any output.",
-            "- Proves whether each answer was grounded in its retrieved "
-            "context, scored locally with no cloud calls.",
-            "- And when an answer is wrong, ranks the likely upstream "
-            "cause - so the same tool that audits also tells you why "
-            "it broke.",
+            "- Compare retrieval and prompt-source links from a broken "
+            "run with a known-good baseline.",
+            "- Check required and forbidden source IDs on fresh recordings "
+            "in CI and flag incomplete evidence.",
+            "- Share a metadata-only .rq recording and inspect it offline "
+            "without rerunning the application or model.",
         ],
     )
 
     pdf.section(
-        "Why it's different",
+        "What the check sees",
         [
-            "- Self-hosted. Zero outbound network calls in core. Runs "
-            "inside your environment, air-gapped capable. Built for "
-            "teams who cannot send PHI to a vendor cloud - the buyers "
-            "cloud-first observability tools structurally can't serve.",
-            "- OpenTelemetry-compatible, not OpenTelemetry-bound - it "
-            "expresses cross-domain data-to-LLM lineage that pure-OTel "
-            "tools can't represent.",
+            "For LangChain, pass the final model-input text. RudriQ compares "
+            "it with chunks seen by its retriever callbacks and keeps the text "
+            "out of the recording. It cannot verify rewritten or unobserved "
+            "chunks. Source checks don't judge answer quality.",
         ],
     )
 
     pdf.section(
-        "Proof",
+        "Try it",
         [
-            # Linkage metric reframed as completeness, not a raw
-            # fraction. Same underlying truth (every linkable call was
-            # linked; standalone query embeddings have no upstream),
-            # but phrased so the reader doesn't pattern-match 23/43 as
-            # 'partial coverage'.
-            "On a realistic clinical-style RAG pipeline, RudriQ linked "
-            "every answer-generation call that had upstream data "
-            "provenance back to its source, and correctly left "
-            "standalone query embeddings unlinked. Drift detection "
-            "validated (1.000 identical vs 0.820 perturbed). Audit "
-            "reports byte-reproducible. Built on AutoLineage - "
-            "published research (SSRN).",
+            "The offline LangChain policy example switches from a 30-day "
+            "return window to 14 days when the archive filter disappears. "
+            "The diff shows the source change, and the check rejects the "
+            "archived policy. The answer uses a stub, not a live model.",
         ],
     )
 

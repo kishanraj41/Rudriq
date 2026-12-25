@@ -23,6 +23,8 @@ RUDRIQ_LINK_METHOD = "rudriq.link_method"
 # content_hash, 0.5 for name_match.
 RUDRIQ_LINK_CONFIDENCE = "rudriq.link_confidence"
 
-# Prompt inputs that an explicit capture hook could not link to a
-# uniquely observed retrieval result. Such a prompt has partial coverage.
+# Declared or visible prompt inputs that could not be verified and attributed.
 RUDRIQ_UNRESOLVED_SOURCE_COUNT = "rudriq.unresolved_source_count"
+RUDRIQ_UNDECLARED_SOURCE_COUNT = "rudriq.undeclared_source_count"
+RUDRIQ_PROMPT_VERIFICATION = "rudriq.prompt_verification"
+FULL_TEXT_VERIFICATION = "full_text"

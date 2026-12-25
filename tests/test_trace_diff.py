@@ -86,8 +86,8 @@ def test_graph_demo_diff_supports_recordings_made_before_source_metadata(tmp_pat
 
 
 @pytest.mark.parametrize(("scenario", "args", "exit_code"), [
-    ("fixed", ["--require-source", "wetland-guide:excerpt-1",
-               "--forbid-source", "bus-schedule:excerpt-1"], 0),
+    ("fixed", ["--require-source", "wetland-guide:excerpt-1"], 0),
+    ("fixed", ["--forbid-source", "bus-schedule:excerpt-1"], 2),
     ("broken", ["--require-source", "wetland-guide:excerpt-1"], 1),
     ("broken", ["--forbid-source", "bus-schedule:excerpt-1"], 1),
     ("broken", ["--forbid-source", "wetland-guide:excerpt-1"], 0),
@@ -112,10 +112,40 @@ def test_check_fails_closed_when_coverage_is_incomplete(tmp_path, capsys):
     graph = _trace("run", ["a", None], linked=(0, 1))
     graph.add_edge(TraceEdge("unknown", "run-prompt", EdgeKind.LINEAGE_LINK))
     path = write_recording(graph, tmp_path / "partial.rq")
-    assert main(["check", str(path), "--forbid-source", "b", "--format", "json"]) == 2
+    assert main(["check", str(path), "--require-source", "a", "--format", "json"]) == 2
     result = json.loads(capsys.readouterr().out)
     assert not result["passed"]
     assert len(result["coverage_errors"]) == 2
+
+
+@pytest.mark.parametrize("scope", ["prompt", "retrieval"])
+def test_catalog_validates_typo_and_ids_even_when_forbidden_source_is_absent(tmp_path, capsys, scope):
+    catalog = tmp_path / "source-ids.json"
+    catalog.write_text(json.dumps(["current", "archived"]), encoding="utf-8")
+    current = write_recording(_trace("fixed", ["current"]), tmp_path / "fixed.rq")
+    generated = write_recording(_trace("generated", ["random-store-id"]), tmp_path / "ids.rq")
+    options = ["--format", "json", "--scope", scope]
+    with_catalog = [*options, "--source-catalog", str(catalog)]
+    assert main(["check", str(current), *options, "--forbid-source", "archvied"]) == 2
+    assert json.loads(capsys.readouterr().out)["unknown_forbidden_sources"] == ["archvied"]
+    assert main(["check", str(current), *with_catalog, "--forbid-source", "archvied"]) == 2
+    assert json.loads(capsys.readouterr().out)["unknown_forbidden_sources"] == ["archvied"]
+    assert main(["check", str(current), *with_catalog, "--forbid-source", "archived"]) == 0
+    capsys.readouterr()
+    assert main(["check", str(generated), *with_catalog, "--forbid-source", "archived"]) == 2
+    result = json.loads(capsys.readouterr().out)
+    assert result["uncatalogued_retrieval_sources"] == ["random-store-id"]
+    assert not result["unknown_forbidden_sources"]
+
+
+@pytest.mark.parametrize("value", [{"current": 3}, ["current", {}], [], [" "] + ["\n"]])
+def test_rejects_malformed_source_catalog(tmp_path, capsys, value):
+    catalog = tmp_path / "source-ids.json"
+    catalog.write_text(json.dumps(value), encoding="utf-8")
+    path = write_recording(_trace("run", ["current"]), tmp_path / "run.rq")
+    assert main(["check", str(path), "--require-source", "current",
+                 "--source-catalog", str(catalog)]) == 2
+    assert capsys.readouterr().err.startswith("error: source catalog")
 
 
 def test_no_prompt_or_sibling_edges_are_not_proof_of_exclusion():

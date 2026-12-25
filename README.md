@@ -10,7 +10,7 @@ Compare runs and catch retrieval regressions in CI.</p>
 
 <p align="center">
   <a href="https://github.com/kishanraj41/Rudriq/actions/workflows/ci.yml"><img src="https://github.com/kishanraj41/Rudriq/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://github.com/kishanraj41/Rudriq/releases/tag/v0.2.0a1"><img src="https://img.shields.io/badge/release-v0.2.0a1-orange" alt="Release: v0.2.0a1"></a>
+  <a href="https://github.com/kishanraj41/Rudriq/releases/tag/v0.2.0a2"><img src="https://img.shields.io/badge/release-v0.2.0a2-orange" alt="Release: v0.2.0a2"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"></a>
 </p>
@@ -24,7 +24,7 @@ RudriQ is a local Python CLI and library for debugging retrieval-augmented gener
 Install the alpha wheel from GitHub Releases in a Python 3.10+ virtual environment. RudriQ is not on PyPI.
 
 ```bash
-python -m pip install "https://github.com/kishanraj41/Rudriq/releases/download/v0.2.0a1/rudriq-0.2.0a1-py3-none-any.whl"
+python -m pip install "https://github.com/kishanraj41/Rudriq/releases/download/v0.2.0a2/rudriq-0.2.0a2-py3-none-any.whl"
 ```
 
 Run the demo with no API key, model calls, or database service:
@@ -33,7 +33,7 @@ Run the demo with no API key, model calls, or database service:
 rudriq demo vector-rag --fixed --output good.rq
 rudriq demo vector-rag --output bad.rq
 rudriq diff good.rq bad.rq
-rudriq check good.rq --forbid-source bus-schedule:excerpt-1
+rudriq check good.rq --require-source wetland-guide:excerpt-1
 rudriq check bad.rq --forbid-source bus-schedule:excerpt-1
 ```
 
@@ -53,10 +53,10 @@ Replay displays the recorded steps and ranks upstream suspects. It does not reru
 
 ## Add RudriQ to your app
 
-The LangChain adapter uses retriever callbacks and an explicit call to record the documents your app put into the prompt. Give each chunk a stable ID (`Document.id` or `Document.metadata["rudriq.source_id"]`). Install the `langchain` extra from the same wheel:
+The LangChain adapter checks selected chunks against the final prompt text in memory. Give each chunk a stable ID (`Document.id` or `Document.metadata["rudriq.source_id"]`). Install the `langchain` extra from the same wheel:
 
 ```bash
-python -m pip install "rudriq[langchain] @ https://github.com/kishanraj41/Rudriq/releases/download/v0.2.0a1/rudriq-0.2.0a1-py3-none-any.whl"
+python -m pip install "rudriq[langchain] @ https://github.com/kishanraj41/Rudriq/releases/download/v0.2.0a2/rudriq-0.2.0a2-py3-none-any.whl"
 ```
 
 ```python
@@ -65,19 +65,20 @@ from rudriq.adapters.langchain import LangChainRecorder
 recorder = LangChainRecorder()
 results = retriever.invoke(question, config={"callbacks": [recorder]})
 selected = results[:1]  # Use the same selection your prompt builder uses.
-recorder.record_prompt(selected)
+prompt = template.format(question=question, context="\n".join(doc.page_content for doc in selected))
+recorder.record_prompt(selected, prompt_text=prompt)
 recorder.write("request.rq")
 ```
 
-Run `rudriq check` against a fresh recording in CI to catch a change to your app. Checks use source IDs, not model judgments, and report when coverage is insufficient. See the [LangChain guide](docs/langchain.md) for a runnable app and a third-party LangGraph example.
+Run `rudriq check` against a fresh recording in CI. It uses stable source IDs, not model judgments, and flags incomplete coverage. Use a corpus ID catalog for forbidden sources that may not be retrieved on a passing run. See the [LangChain guide](docs/langchain.md) for a runnable app and a third-party LangGraph example.
 
 ## Documentation
 
 - [Recordings and CI checks](docs/recordings.md): the GraphRAG demo, replay, and exit codes.
 - [LangChain integration](docs/langchain.md): retrieval callbacks, prompt coverage, and the LangGraph pilot.
 - [Python data lineage and audits](docs/lineage.md): optional AutoLineage and OpenAI instrumentation, content capture, and audit exports.
-- [Examples](examples/) · [Contributing](CONTRIBUTING.md) · [Roadmap](BACKLOG.md) · [Research preprint](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7222278)
+- [Pilot notebook](examples/design_partner_demo.ipynb) · [Examples](examples/) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Research preprint](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7222278)
 
-RudriQ is in alpha. The recording format is provider-neutral; automatic model instrumentation currently targets the OpenAI 1.x SDK. The LangChain adapter records metadata without reading or storing prompts, responses, or document bodies.
+RudriQ is in alpha. The recording format is provider-neutral; automatic model instrumentation currently targets the OpenAI 1.x SDK. The LangChain adapter compares text in memory without writing prompts or document bodies to the trace. It does not record responses.
 
 Built by [Kishan Raj VG](https://github.com/kishanraj41) · [MIT license](LICENSE)

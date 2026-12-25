@@ -66,6 +66,7 @@ async def run_pilot(app_src: Path, output_dir: Path) -> None:
 
     async def record(*, include_archived: bool, filename: str) -> None:
         recorder = LangChainRecorder()
+        selected: list[Document] = []
         search_options: dict = {"k": 1}
         if not include_archived:
             search_options["filter"] = lambda doc: not doc.metadata["archived"]
@@ -75,15 +76,23 @@ async def run_pilot(app_src: Path, output_dir: Path) -> None:
             yield store.as_retriever(search_kwargs=search_options)
 
         def recorded_format_docs(docs: list[Document]) -> str:
-            rendered = format_docs(docs)
-            recorder.record_prompt(docs, step_key="answer-context")
-            return rendered
+            selected[:] = docs
+            return format_docs(docs)
+
+        def recorded_answer(prompt: PromptValue) -> AIMessage:
+            parts: list[str] = []
+            for message in prompt.to_messages():
+                if not isinstance(message.content, str):
+                    raise TypeError("The offline pilot expects text-only messages.")
+                parts.append(message.content)
+            recorder.record_prompt(selected, prompt_text=parts, step_key="answer-context")
+            return _answer(prompt)
 
         # Preserve the upstream query, retrieve and respond nodes, including
         # their actual LangGraph state passing and response prompt template.
         with (
             patch.object(app.retrieval, "make_retriever", make_retriever),
-            patch.object(app, "load_chat_model", return_value=RunnableLambda(_answer)),
+            patch.object(app, "load_chat_model", return_value=RunnableLambda(recorded_answer)),
             patch.object(app, "format_docs", recorded_format_docs),
             tracing_context(enabled=False),
         ):

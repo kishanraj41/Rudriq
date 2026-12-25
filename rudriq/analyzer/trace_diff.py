@@ -7,7 +7,12 @@ from dataclasses import dataclass
 from typing import Any
 
 from rudriq.core.schema import EdgeKind, NodeKind, TraceGraph, TraceNode
-from rudriq.core.span_attributes import RUDRIQ_UNRESOLVED_SOURCE_COUNT
+from rudriq.core.span_attributes import (
+    FULL_TEXT_VERIFICATION,
+    RUDRIQ_PROMPT_VERIFICATION,
+    RUDRIQ_UNDECLARED_SOURCE_COUNT,
+    RUDRIQ_UNRESOLVED_SOURCE_COUNT,
+)
 
 StepKey = tuple[str, str, str, str]
 _FLOW_EDGES = (EdgeKind.DIRECT, EdgeKind.LINEAGE_LINK)
@@ -47,20 +52,45 @@ class _PromptFlow:
     ancestry: set[str]
     has_prompt: bool
     missing: set[str]
-    unresolved_sources: int
+    coverage_notes: tuple[str, ...]
 
 
-def unresolved_prompt_sources(graph: TraceGraph) -> int:
-    """Count prompt input occurrences a recorder explicitly could not link."""
+def _prompt_count(graph: TraceGraph, key: str) -> int:
     counts = (
-        node.metadata.get(RUDRIQ_UNRESOLVED_SOURCE_COUNT)
+        node.metadata.get(key)
         for node in graph.nodes if node.kind == NodeKind.PROMPT_ASSEMBLY
     )
     return sum(value for value in counts if type(value) is int and value > 0)
 
 
+def unresolved_prompt_sources(graph: TraceGraph) -> int:
+    """Count prompt inputs a recorder explicitly could not link."""
+    return _prompt_count(graph, RUDRIQ_UNRESOLVED_SOURCE_COUNT)
+
+
+def _unverified_prompts(graph: TraceGraph) -> set[str]:
+    return {
+        node.node_id for node in graph.nodes
+        if node.kind == NodeKind.PROMPT_ASSEMBLY and node.library == "langchain"
+        and node.metadata.get(RUDRIQ_PROMPT_VERIFICATION) != FULL_TEXT_VERIFICATION
+    }
+
+
+def prompt_verification_warnings(graph: TraceGraph) -> tuple[str, ...]:
+    """Explain which recorded prompt-source claims are incomplete."""
+    notes = []
+    if unverified := _unverified_prompts(graph):
+        notes.append(f"{len(unverified)} LangChain prompt(s) have no final-text verification; re-record.")
+    if unresolved := unresolved_prompt_sources(graph):
+        notes.append(f"{unresolved} prompt source(s) could not be linked.")
+    if undeclared := _prompt_count(graph, RUDRIQ_UNDECLARED_SOURCE_COUNT):
+        notes.append(f"{undeclared} undeclared retrieved chunk(s) matched the final prompt text.")
+    return tuple(notes)
+
+
 def _prompt_flow(graph: TraceGraph) -> _PromptFlow:
     known = {node.node_id for node in graph.nodes}
+    unverified = _unverified_prompts(graph)
     parents: dict[str, list[str]] = defaultdict(list)
     missing: set[str] = set()
     for edge in graph.edges:
@@ -71,13 +101,13 @@ def _prompt_flow(graph: TraceGraph) -> _PromptFlow:
             parents[edge.child_id].append(edge.parent_id)
     prompts = {node.node_id for node in graph.nodes if node.kind == NodeKind.PROMPT_ASSEMBLY}
     visited = set(prompts)
-    pending = list(prompts)
+    pending = list(prompts - unverified)
     while pending:
         for parent in parents.get(pending.pop(), ()):
             if parent not in visited:
                 visited.add(parent)
                 pending.append(parent)
-    return _PromptFlow(visited - prompts, bool(prompts), missing, unresolved_prompt_sources(graph))
+    return _PromptFlow(visited - prompts, bool(prompts), missing, prompt_verification_warnings(graph))
 
 
 def _evidence(node: TraceNode, flow: _PromptFlow) -> dict[str, Any]:
@@ -89,7 +119,7 @@ def _evidence(node: TraceNode, flow: _PromptFlow) -> dict[str, Any]:
         if node.node_id in flow.ancestry:
             result["reached_prompt"] = True
         else:
-            complete = flow.has_prompt and not flow.missing and not flow.unresolved_sources
+            complete = flow.has_prompt and not flow.missing and not flow.coverage_notes
             result["reached_prompt"] = False if complete else None
     return result
 
@@ -153,8 +183,7 @@ def compare_traces(baseline: TraceGraph, current: TraceGraph) -> dict[str, Any]:
             warnings.append(f"{label} recording has no prompt assembly; prompt reach is unknown.")
         if flow.missing:
             warnings.append(f"{label} recording has {len(flow.missing)} missing lineage endpoint(s).")
-        if flow.unresolved_sources:
-            warnings.append(f"{label} recording has {flow.unresolved_sources} unresolved prompt source(s).")
+        warnings.extend(f"{label}: {note}" for note in flow.coverage_notes)
     return {
         "changed_steps": changed,
         "added_steps": added,
@@ -168,6 +197,7 @@ def compare_traces(baseline: TraceGraph, current: TraceGraph) -> dict[str, Any]:
 
 def check_sources(
     graph: TraceGraph, *, require: set[str], forbid: set[str], scope: str = "prompt",
+    source_catalog: set[str] | None = None,
 ) -> dict[str, Any]:
     """Check exact source IDs among retrieval results or prompt ancestors."""
     if not require and not forbid:
@@ -177,7 +207,19 @@ def check_sources(
     if scope not in ("prompt", "retrieval"):
         raise ValueError("source check scope must be prompt or retrieval")
 
+    if source_catalog is not None and (
+        not source_catalog or not all(
+            isinstance(source, str) and 0 < len(source) <= 512 and source.isprintable()
+            for source in source_catalog
+        )
+    ):
+        raise ValueError("source catalog must contain nonempty printable IDs of at most 512 characters")
+
     flow = _prompt_flow(graph) if scope == "prompt" else None
+    retrieved = {
+        source for node in graph.nodes if node.kind == NodeKind.RETRIEVAL
+        if (source := _source_id(node)) is not None
+    }
     candidates = (
         (node for node in graph.nodes if node.node_id in flow.ancestry)
         if flow is not None
@@ -200,13 +242,26 @@ def check_sources(
             coverage_errors.append("No labelled sources were linked upstream of a prompt.")
         if flow.missing:
             coverage_errors.append("Recording contains missing lineage endpoints.")
-        if flow.unresolved_sources:
-            coverage_errors.append(f"{flow.unresolved_sources} prompt source(s) could not be linked.")
+        coverage_errors.extend(flow.coverage_notes)
     elif not sources:
         coverage_errors.append("No labelled retrieval sources were recorded.")
     if unlabelled:
         location = " upstream of a prompt" if flow is not None else ""
         coverage_errors.append(f"{unlabelled} retrieval step(s){location} have no source ID.")
+    # Absence only proves anything once a rule's ID belongs to an observed
+    # namespace or an independently supplied catalog for the app's corpus.
+    known = retrieved | sources if source_catalog is None else source_catalog
+    unknown_forbidden = forbid - known
+    for source in sorted(unknown_forbidden):
+        coverage_errors.append(
+            f"Forbidden source ID is unknown: {source!r}. Check the spelling and stable IDs "
+            "or supply the corpus catalog."
+        )
+    uncatalogued = retrieved - source_catalog if source_catalog is not None else set()
+    if uncatalogued:
+        coverage_errors.append(
+            f"{len(uncatalogued)} observed retrieval source ID(s) are not in the supplied catalog."
+        )
     missing = require - sources
     forbidden = forbid & sources
     return {
@@ -215,5 +270,7 @@ def check_sources(
         "sources": sorted(sources),
         "missing_required_sources": sorted(missing),
         "observed_forbidden_sources": sorted(forbidden),
+        "unknown_forbidden_sources": sorted(unknown_forbidden),
+        "uncatalogued_retrieval_sources": sorted(uncatalogued),
         "coverage_errors": coverage_errors,
     }

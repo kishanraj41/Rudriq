@@ -72,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
         selected = inputs["documents"][:1]
         context = "\n".join(doc.page_content for doc in selected)
         prompt = _PROMPT.format(context=context, question=inputs["question"])
-        recorder.record_prompt(selected)
+        recorder.record_prompt(selected, prompt_text=prompt)
         return prompt
 
     chain = RunnableParallel(
